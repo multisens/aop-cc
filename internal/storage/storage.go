@@ -45,6 +45,13 @@ type Quota struct {
 	Total     int64
 }
 
+// CacheUsage is the use of the Application Context Cache, in bytes: by DTV
+// service context and in total.
+type CacheUsage struct {
+	ByService map[string]int64
+	Total     int64
+}
+
 // Store is the Redis client of the service.
 type Store struct {
 	client *redis.Client
@@ -210,6 +217,41 @@ func (s *Store) CacheFile(ctx context.Context, appContextID string, path string)
 // ID.
 func (s *Store) CachePaths(ctx context.Context, appContextID string) ([]string, error) {
 	return s.client.HKeys(ctx, cacheKey("meta", appContextID)).Result()
+}
+
+// CacheUsage sums the sizes in cache:meta:{appContextId} of every
+// Application Context ID of cache:services, by its DTV service context.
+func (s *Store) CacheUsage(ctx context.Context) (CacheUsage, error) {
+	usage := CacheUsage{ByService: map[string]int64{}}
+	services, err := s.client.HGetAll(ctx, "cache:services").Result()
+	if err != nil {
+		return CacheUsage{}, err
+	}
+	for appContextID, serviceContextID := range services {
+		metas, err := s.client.HVals(ctx, cacheKey("meta", appContextID)).Result()
+		if err != nil {
+			return CacheUsage{}, err
+		}
+		for _, encoded := range metas {
+			var meta cachedMeta
+			if err := json.Unmarshal([]byte(encoded), &meta); err != nil {
+				return CacheUsage{}, err
+			}
+			usage.ByService[serviceContextID] += int64(meta.Size)
+			usage.Total += int64(meta.Size)
+		}
+	}
+	return usage, nil
+}
+
+// PlatformCapabilities rewrites platform:capabilities with the attributes,
+// by name.
+func (s *Store) PlatformCapabilities(ctx context.Context, attributes map[string]string) error {
+	args := []string{}
+	for _, name := range slices.Sorted(maps.Keys(attributes)) {
+		args = append(args, name, attributes[name])
+	}
+	return s.fcall(ctx, "tv30_platform_capabilities", args...)
 }
 
 // Close closes the client.

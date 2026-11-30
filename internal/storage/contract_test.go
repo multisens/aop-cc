@@ -51,6 +51,16 @@ func TestContractFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	capabilities := map[string]string{"manufacturer": "Marca", "model": "M1", "friendlyName": "Sala",
+		"screenSize": `{"width":3840,"height":2160}`, "availableNonVolatileMemory": "112"}
+	if err := store.PlatformCapabilities(ctx, capabilities); err != nil {
+		t.Fatal(err)
+	}
+	err = store.PlatformCapabilities(ctx, map[string]string{"manufacturer": "Marca", "model": "M1"})
+	if err == nil || !strings.Contains(err.Error(), "TV30SCHEMA") {
+		t.Fatalf("capabilities without friendlyName accepted: %v", err)
+	}
+
 	contexts := map[string]string{"urn:tv30:app:1": "urn:tv30:ctx:a", "urn:tv30:app:2": "urn:tv30:ctx:b"}
 	if err := store.AppContexts(ctx, "urn:tv30:service:1", contexts); err != nil {
 		t.Fatal(err)
@@ -93,6 +103,10 @@ func TestContractFunctions(t *testing.T) {
 	}
 	if paths, err := store.CachePaths(ctx, appContextID); err != nil || len(paths) != 1 {
 		t.Fatalf("paths: %v %v", paths, err)
+	}
+	usage, err := store.CacheUsage(ctx)
+	if err != nil || usage.ByService["urn:tv30:service:1"] != int64(len(file.Body)) || usage.Total != int64(len(file.Body)) {
+		t.Fatalf("usage: %+v %v", usage, err)
 	}
 	if err := store.CacheTouch(ctx, appContextID, now); err != nil {
 		t.Fatal(err)

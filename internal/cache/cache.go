@@ -50,6 +50,8 @@ type Cache struct {
 	carousels   map[int]carousel.Carousel
 	tuned       *int
 	jobs        chan func(context.Context)
+	// Called after each write, which may change the use of the cache.
+	onChange func()
 }
 
 // An EntryPackage of the BALD, as far as the cache reads it.
@@ -152,8 +154,17 @@ func (c *Cache) Run(ctx context.Context) {
 			return
 		case job := <-c.jobs:
 			job(ctx)
+			if c.onChange != nil {
+				c.onChange()
+			}
 		}
 	}
+}
+
+// OnChange registers the function called after each write of the cache;
+// called before Run.
+func (c *Cache) OnChange(listener func()) {
+	c.onChange = listener
 }
 
 // Complete is true when every object of the Application Context ID in the

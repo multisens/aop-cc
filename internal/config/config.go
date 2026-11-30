@@ -28,7 +28,11 @@ type Config struct {
 	CachePort  int
 	CacheQuota int64
 	CacheTotal int64
-	LogLevel   slog.Level
+	// Capabilities are the configured platform capabilities and
+	// attributes (ABNT NBR 25608, 7.7), by attribute name, as
+	// platform:capabilities keeps them.
+	Capabilities map[string]string
+	LogLevel     slog.Level
 }
 
 const (
@@ -53,7 +57,8 @@ var logLevels = map[string]slog.Level{
 
 // Load reads MQTT_HOST, REDIS_HOST, SIGNALING_BASE_URL, OBJECT_PROXY_PORT,
 // OBJECT_PROXY_PUBLIC_PORT, APPS_DOMAIN, CACHE_PORT, CACHE_QUOTA_BYTES,
-// CACHE_TOTAL_BYTES and LOG_LEVEL.
+// CACHE_TOTAL_BYTES, LOG_LEVEL and the variables of the platform
+// capabilities (capabilities.go).
 func Load() (Config, error) {
 	mqttURL, err := mqttURL(os.Getenv("MQTT_HOST"))
 	if err != nil {
@@ -91,6 +96,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	capabilities, err := loadCapabilities(os.Getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	levelName := os.Getenv("LOG_LEVEL")
 	if levelName == "" {
 		levelName = "INFO"
@@ -109,6 +118,7 @@ func Load() (Config, error) {
 		CachePort:        cachePort,
 		CacheQuota:       cacheQuota,
 		CacheTotal:       cacheTotal,
+		Capabilities:     capabilities,
 		LogLevel:         level,
 	}, nil
 }
