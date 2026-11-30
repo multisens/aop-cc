@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -19,6 +21,14 @@ type App struct {
 	ServiceContextID string
 	AppID            string
 	Origin           string
+}
+
+// AppFile is a file of an Application Context ID in the S-TSID, as
+// app:files:{serviceContextId} keeps it.
+type AppFile struct {
+	Location       string `json:"location"`
+	ContentType    string `json:"contentType"`
+	TransferLength int64  `json:"transferLength"`
 }
 
 // CachedFile is a file of the Application Context Cache.
@@ -95,6 +105,35 @@ func (s *Store) CurrentApp(ctx context.Context, app App) error {
 // ClearCurrentApp deletes session:current-app.
 func (s *Store) ClearCurrentApp(ctx context.Context) error {
 	return s.fcall(ctx, "tv30_current_app")
+}
+
+// AppContexts rewrites app:contexts:{serviceContextId} with the
+// appContextId of each appId; empty, it deletes the hash.
+func (s *Store) AppContexts(ctx context.Context, serviceContextID string, contexts map[string]string) error {
+	args := []string{serviceContextID}
+	for _, appID := range slices.Sorted(maps.Keys(contexts)) {
+		args = append(args, appID, contexts[appID])
+	}
+	return s.fcall(ctx, "tv30_app_contexts", args...)
+}
+
+// AppFiles rewrites app:files:{serviceContextId} with the files of each
+// appContextId; empty, it deletes the hash.
+func (s *Store) AppFiles(ctx context.Context, serviceContextID string, files map[string][]AppFile) error {
+	args := []string{serviceContextID}
+	for _, appContextID := range slices.Sorted(maps.Keys(files)) {
+		list, err := json.Marshal(files[appContextID])
+		if err != nil {
+			return err
+		}
+		args = append(args, appContextID, string(list))
+	}
+	return s.fcall(ctx, "tv30_app_files", args...)
+}
+
+// AppSignalingClear deletes every app:contexts:* and app:files:*.
+func (s *Store) AppSignalingClear(ctx context.Context) error {
+	return s.fcall(ctx, "tv30_app_signaling_clear")
 }
 
 // CachePut stores a file of an Application Context ID of a DTV service

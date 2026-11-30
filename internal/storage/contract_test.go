@@ -51,6 +51,25 @@ func TestContractFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	contexts := map[string]string{"urn:tv30:app:1": "urn:tv30:ctx:a", "urn:tv30:app:2": "urn:tv30:ctx:b"}
+	if err := store.AppContexts(ctx, "urn:tv30:service:1", contexts); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]AppFile{"urn:tv30:ctx:a": {{Location: "index.html", ContentType: "text/html", TransferLength: 120}}}
+	if err := store.AppFiles(ctx, "urn:tv30:service:1", files); err != nil {
+		t.Fatal(err)
+	}
+	err = store.AppFiles(ctx, "urn:tv30:service:1", map[string][]AppFile{"urn:tv30:ctx:a": {{ContentType: "text/html"}}})
+	if err == nil || !strings.Contains(err.Error(), "TV30SCHEMA") {
+		t.Fatalf("file without location accepted: %v", err)
+	}
+	if err := store.AppContexts(ctx, "urn:tv30:service:1", map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppSignalingClear(ctx); err != nil {
+		t.Fatal(err)
+	}
+
 	const appContextID = "urn:tv30:ctx:contract"
 	file := CachedFile{ContentType: "text/html", LastModified: time.UnixMilli(1763000000000), Body: []byte("<p>\x00\xff</p>")}
 	now := time.UnixMilli(1763000001000)
