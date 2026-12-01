@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -52,6 +53,16 @@ type CacheUsage struct {
 	Total     int64
 }
 
+// RemoteDevice is a registration of C.6.15.2 as tv3ws projects it in
+// remote-device:{handle} (API version 2.0) or v100.0:remote-device:{handle}
+// (100.0). State is empty in 2.0, which does not keep it.
+type RemoteDevice struct {
+	Handle         string
+	DeviceClass    string
+	SupportedTypes []string
+	State          string
+}
+
 // Store is the Redis client of the service.
 type Store struct {
 	client *redis.Client
@@ -71,6 +82,13 @@ const (
 	readTimeout  = 1500 * time.Millisecond
 	writeTimeout = 1500 * time.Millisecond
 	maxRetries   = 1
+)
+
+// The API version whose registrations are prefixed, and the size of each
+// SCAN step.
+const (
+	apiVersionV100 = "100.0"
+	scanCount      = 500
 )
 
 // New gives a Store for the Redis at address (host:port).
@@ -254,6 +272,55 @@ func (s *Store) PlatformCapabilities(ctx context.Context, attributes map[string]
 	return s.fcall(ctx, "tv30_platform_capabilities", args...)
 }
 
+// SensoryEffectRendererWrite rewrites
+// sensory-effect-renderer:{rendererId} with the fields, by name.
+func (s *Store) SensoryEffectRendererWrite(ctx context.Context, rendererID string, fields map[string]string) error {
+	args := []string{rendererID}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		args = append(args, name, fields[name])
+	}
+	return s.fcall(ctx, "tv30_sensory_effect_renderer_write", args...)
+}
+
+// SensoryEffectRendererRemove deletes sensory-effect-renderer:{rendererId}.
+func (s *Store) SensoryEffectRendererRemove(ctx context.Context, rendererID string) error {
+	return s.fcall(ctx, "tv30_sensory_effect_renderer_remove", rendererID)
+}
+
+// SensoryEffectRenderersClear deletes every sensory-effect-renderer:*.
+func (s *Store) SensoryEffectRenderersClear(ctx context.Context) error {
+	return s.fcall(ctx, "tv30_sensory_effect_renderers_clear")
+}
+
+// RemoteDevice reads the registration of the handle in the API version
+// (2.0 or 100.0); false when there is none.
+func (s *Store) RemoteDevice(ctx context.Context, apiVersion string, handle string) (RemoteDevice, bool, error) {
+	fields, err := s.client.HGetAll(ctx, remoteDeviceKey(apiVersion, handle)).Result()
+	if err != nil {
+		return RemoteDevice{}, false, err
+	}
+	if len(fields) == 0 {
+		return RemoteDevice{}, false, nil
+	}
+	device := RemoteDevice{Handle: handle, DeviceClass: fields["deviceClass"], State: fields["state"]}
+	if err := json.Unmarshal([]byte(fields["supportedTypes"]), &device.SupportedTypes); err != nil {
+		return RemoteDevice{}, false, fmt.Errorf("supportedTypes of %s: %w", handle, err)
+	}
+	return device, true, nil
+}
+
+// RemoteDeviceHandles are the handles of every registration of the API
+// version.
+func (s *Store) RemoteDeviceHandles(ctx context.Context, apiVersion string) ([]string, error) {
+	prefix := remoteDeviceKey(apiVersion, "")
+	handles := []string{}
+	iterator := s.client.Scan(ctx, 0, prefix+"*", scanCount).Iterator()
+	for iterator.Next(ctx) {
+		handles = append(handles, strings.TrimPrefix(iterator.Val(), prefix))
+	}
+	return handles, iterator.Err()
+}
+
 // Close closes the client.
 func (s *Store) Close() error {
 	return s.client.Close()
@@ -265,6 +332,14 @@ func (s *Store) fcall(ctx context.Context, function string, args ...string) erro
 		values[i] = arg
 	}
 	return s.client.FCall(ctx, function, nil, values...).Err()
+}
+
+// remote-device:{handle} in 2.0, v100.0:remote-device:{handle} in 100.0.
+func remoteDeviceKey(apiVersion string, handle string) string {
+	if apiVersion == apiVersionV100 {
+		return "v100.0:remote-device:" + handle
+	}
+	return "remote-device:" + handle
 }
 
 // cache:{kind}:{appContextId}, kind being meta or body.

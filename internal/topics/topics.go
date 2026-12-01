@@ -1,6 +1,6 @@
 // Package topics builds the names of the topics this service publishes and
 // subscribes: the transport layer ones and the ones of
-// aop-application-lifecycle-manager.
+// aop-application-lifecycle-manager and aop-sensory-effect-manager.
 package topics
 
 import (
@@ -29,10 +29,12 @@ const (
 )
 
 const (
-	llsBase       = "tlm/lls"
-	slsBase       = "tlm/sls"
-	tlBase        = "tlm"
-	lifecycleBase = "aop/application-lifecycle-manager"
+	llsBase           = "tlm/lls"
+	slsBase           = "tlm/sls"
+	tlBase            = "tlm"
+	lifecycleBase     = "aop/application-lifecycle-manager"
+	remoteEffectsBase = "aop/remote-devices/sensory-effect"
+	effectsBase       = "aop/sensory-effect-manager/renderers"
 )
 
 // slsFragments are the metadataURI values that have a topic.
@@ -226,4 +228,63 @@ func EndRequest() string {
 // Scan is <tl>/scan.
 func Scan() string {
 	return tlBase + "/scan"
+}
+
+// RemoteEffectRegistry is the change of a registration of the
+// sensory-effect class, published by tv3ws.
+func RemoteEffectRegistry() string {
+	return remoteEffectsBase + "/registry"
+}
+
+// RemoteEffectFromDeviceFilter is the subscription filter of what every
+// device of the sensory-effect class sends, relayed by tv3ws.
+func RemoteEffectFromDeviceFilter() string {
+	return remoteEffectsBase + "/+/from-device"
+}
+
+// RemoteEffectFromDevice is the handle of a from-device topic; false for
+// any other topic.
+func RemoteEffectFromDevice(topic string) (string, bool) {
+	return middleLevel(topic, remoteEffectsBase+"/", "/from-device")
+}
+
+// RemoteEffectToDevice is what tv3ws sends to the device of the handle.
+func RemoteEffectToDevice(handle string) string {
+	return remoteEffectsBase + "/" + handle + "/to-device"
+}
+
+// EffectRenderers is the change of the registry of renderers.
+func EffectRenderers() string {
+	return effectsBase
+}
+
+// EffectCommandFilter is the subscription filter of the requests of
+// C.6.16.3, published by tv3ws.
+func EffectCommandFilter() string {
+	return effectsBase + "/+/command"
+}
+
+// EffectCommand is the rendererId of a command topic; false for any other
+// topic.
+func EffectCommand(topic string) (string, bool) {
+	return middleLevel(topic, effectsBase+"/", "/command")
+}
+
+// EffectResult is the answer to a command of the renderer.
+func EffectResult(rendererID string) string {
+	return effectsBase + "/" + rendererID + "/result"
+}
+
+// The single level between prefix and suffix; false when the topic does
+// not have that form.
+func middleLevel(topic string, prefix string, suffix string) (string, bool) {
+	rest, found := strings.CutPrefix(topic, prefix)
+	if !found {
+		return "", false
+	}
+	level, found := strings.CutSuffix(rest, suffix)
+	if !found || level == "" || strings.Contains(level, "/") {
+		return "", false
+	}
+	return level, true
 }

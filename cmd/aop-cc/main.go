@@ -1,7 +1,8 @@
 // Command aop-cc is the Common Core component of the platform: the
 // acquisition of the transport layer signaling and what derives from it for
 // the files of the applications, the object proxy, the Application Context
-// Cache, the application lifecycle manager and the platform capabilities.
+// Cache, the application lifecycle manager, the platform capabilities and
+// the sensory effect manager.
 package main
 
 import (
@@ -27,6 +28,7 @@ import (
 	"github.com/multisens/aop-cc/internal/lifecycle"
 	"github.com/multisens/aop-cc/internal/origin"
 	"github.com/multisens/aop-cc/internal/proxy"
+	"github.com/multisens/aop-cc/internal/sensoryeffect"
 	"github.com/multisens/aop-cc/internal/storage"
 	"github.com/multisens/aop-cc/internal/topics"
 )
@@ -94,6 +96,10 @@ func main() {
 	for _, filter := range lifecycle.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: lifecycleManager.Receive})
 	}
+	effectManager := sensoryeffect.New(client, store, sensoryeffect.DefaultTimeout)
+	for _, filter := range sensoryeffect.Filters() {
+		client.Subscribe(broker.Subscription{Filter: filter, Receive: effectManager.Receive})
+	}
 	if err := client.Connect(ctx); err != nil {
 		slog.Error("MQTT client not started", "error", err)
 		os.Exit(1)
@@ -109,6 +115,7 @@ func main() {
 	go appSignaling.Run(ctx)
 	go platformCapabilities.Run(ctx)
 	go lifecycleManager.Run(ctx)
+	go effectManager.Run(ctx)
 	signalingAcquisition.Run(ctx)
 
 	shutdown([]*http.Server{server, cacheServer}, client)

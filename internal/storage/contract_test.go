@@ -118,3 +118,56 @@ func TestContractFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The registry of sensory effect renderers and the read of the
+// registrations of C.6.15, as tv3ws projects them.
+func TestContractSensoryEffects(t *testing.T) {
+	address := os.Getenv("TV30_REDIS_TEST")
+	if address == "" {
+		t.Skip("TV30_REDIS_TEST not set")
+	}
+	ctx := context.Background()
+	store := New(address)
+	defer store.Close()
+
+	const rendererID = "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
+	const handle = "2b7f6c1e-4d3a-4f8b-9c2d-1e0f3a4b5c6d"
+	renderer := map[string]string{"path": "remote", "handle": handle, "apiVersion": "2.0",
+		"supportedTypes": `["SprayingEffect"]`, "capabilities": `[{"effectType":"SprayingEffect","state":"stopped"}]`}
+	if err := store.SensoryEffectRendererWrite(ctx, rendererID, renderer); err != nil {
+		t.Fatal(err)
+	}
+	renderer["supportedTypes"] = `["SprayingType"]`
+	err := store.SensoryEffectRendererWrite(ctx, rendererID, renderer)
+	if err == nil || !strings.Contains(err.Error(), "TV30SCHEMA") {
+		t.Fatalf("type of Table A.41 accepted: %v", err)
+	}
+	if err := store.SensoryEffectRendererRemove(ctx, rendererID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SensoryEffectRenderersClear(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.fcall(ctx, "tv30_remote_device_write", handle, "deviceClass", "sensory-effect",
+		"supportedTypes", `["WindType"]`, "url", "ws://localhost:40001", "registeredBy", "dispositivo-1"); err != nil {
+		t.Fatal(err)
+	}
+	device, found, err := store.RemoteDevice(ctx, "2.0", handle)
+	if err != nil || !found || device.DeviceClass != "sensory-effect" || len(device.SupportedTypes) != 1 {
+		t.Fatalf("registration of 2.0: %+v %v %v", device, found, err)
+	}
+	handles, err := store.RemoteDeviceHandles(ctx, "2.0")
+	if err != nil || len(handles) != 1 || handles[0] != handle {
+		t.Fatalf("handles of 2.0: %v %v", handles, err)
+	}
+	if handles, err := store.RemoteDeviceHandles(ctx, "100.0"); err != nil || len(handles) != 0 {
+		t.Fatalf("handles of 100.0: %v %v", handles, err)
+	}
+	if _, found, err := store.RemoteDevice(ctx, "100.0", handle); err != nil || found {
+		t.Fatalf("registration of 100.0: %v %v", found, err)
+	}
+	if err := store.fcall(ctx, "tv30_remote_devices_clear"); err != nil {
+		t.Fatal(err)
+	}
+}
