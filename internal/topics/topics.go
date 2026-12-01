@@ -35,6 +35,7 @@ const (
 	lifecycleBase     = "aop/application-lifecycle-manager"
 	remoteEffectsBase = "aop/remote-devices/sensory-effect"
 	effectsBase       = "aop/sensory-effect-manager/renderers"
+	localEffectsBase  = "aop/sensory-effect-renderers"
 )
 
 // slsFragments are the metadataURI values that have a topic.
@@ -273,6 +274,45 @@ func EffectCommand(topic string) (string, bool) {
 // EffectResult is the answer to a command of the renderer.
 func EffectResult(rendererID string) string {
 	return effectsBase + "/" + rendererID + "/result"
+}
+
+// LocalEffectRegistrationFilter is the subscription filter of the
+// registration of every local renderer, retained.
+func LocalEffectRegistrationFilter() string {
+	return localEffectsBase + "/+/registration"
+}
+
+// LocalEffectRegistration is the registration of the local renderer.
+func LocalEffectRegistration(driverID string) string {
+	return localEffectsBase + "/" + driverID + "/registration"
+}
+
+// LocalEffectRegistrationDriver is the driverId of a registration topic;
+// false for any other topic.
+func LocalEffectRegistrationDriver(topic string) (string, bool) {
+	return middleLevel(topic, localEffectsBase+"/", "/registration")
+}
+
+// LocalEffectEventsFilter is the subscription filter of the notifications
+// of every local renderer.
+func LocalEffectEventsFilter() string {
+	return localEffectsBase + "/+/events"
+}
+
+// LocalEffectEvents are the notifications of the local renderer.
+func LocalEffectEvents(driverID string) string {
+	return localEffectsBase + "/" + driverID + "/events"
+}
+
+// LocalEffectEventsDriver is the driverId of an events topic; false for any
+// other topic.
+func LocalEffectEventsDriver(topic string) (string, bool) {
+	return middleLevel(topic, localEffectsBase+"/", "/events")
+}
+
+// LocalEffectCommand is the command to the local renderer.
+func LocalEffectCommand(driverID string) string {
+	return localEffectsBase + "/" + driverID + "/command"
 }
 
 // The single level between prefix and suffix; false when the topic does

@@ -203,6 +203,47 @@ func TestBootAndCleared(t *testing.T) {
 	}
 }
 
+// A local renderer registers itself on its topic, takes the commands on
+// another and answers on its events; the empty registration, its last
+// will, removes it.
+func TestLocalRenderer(t *testing.T) {
+	publisher, store, manager := start(t)
+	registration := `{"supportedTypes":["LightType"],"capabilities":[{"effectType":"LightType",` +
+		`"capabilities":[{"name":"location","value":"center"},{"name":"preparationTime","value":500}]}]}`
+	manager.Receive(topics.LocalEffectRegistration("sim-1"), []byte(registration))
+	rendererID := waitChange(t, publisher, "added")
+	fields := store.renderer(t, rendererID)
+	if fields["path"] != "local" || fields["driverId"] != "sim-1" || fields["handle"] != "" ||
+		fields["capabilities"] != `[{"effectType":"LightType","location":"center","preparationTime":500,"state":"stopped"}]` {
+		t.Fatalf("registro local gravado: %v", fields)
+	}
+
+	manager.Receive(commandTopic(rendererID), commandOf("q1", "LightType", "prepare"))
+	sent := waitMessages(t, publisher, topics.LocalEffectCommand("sim-1"), 1)[0]
+	var wire wireRendererCommand
+	if err := json.Unmarshal([]byte(sent), &wire); err != nil || wire.Action != "prepare" {
+		t.Fatalf("comando ao renderizador local: %s", sent)
+	}
+	starts := `{"nodeId":"` + wire.NodeID + `","eventType":"preparation","transition":"starts"}`
+	manager.Receive(topics.LocalEffectEvents("sim-1"), []byte(starts))
+	if result := waitResult(t, publisher, rendererID, "q1"); result.Renderer == nil ||
+		result.Renderer.Capabilities[0].State != statePreparing {
+		t.Fatalf("resposta do prepare: %+v", result)
+	}
+	stops := `{"nodeId":"` + wire.NodeID + `","eventType":"preparation","transition":"stops"}`
+	manager.Receive(topics.LocalEffectEvents("sim-1"), []byte(stops))
+	waitFor(t, func() bool { return strings.Contains(store.renderer(t, rendererID)["capabilities"], statePrepared) })
+
+	manager.Receive(topics.LocalEffectRegistration("sim-1"), nil)
+	waitChange(t, publisher, "removed")
+	waitFor(t, func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		_, found := store.renderers[rendererID]
+		return !found
+	})
+}
+
 func TestStateAfter(t *testing.T) {
 	cases := []struct {
 		eventType  string

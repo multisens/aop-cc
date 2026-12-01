@@ -2,7 +2,8 @@
 // 9.3 and A.4.8): the registry of sensory effect renderers, kept in
 // sensory-effect-renderer:{rendererId}, and the control of each renderer
 // for C.6.16.3. A remote renderer is an SE Presentation Engine registered
-// through C.6.15 and reached through the relay of tv3ws.
+// through C.6.15 and reached through the relay of tv3ws; a local one is a
+// driver that registers itself and takes the commands on its own topics.
 package sensoryeffect
 
 import (
@@ -62,6 +63,8 @@ type Renderer struct {
 
 type renderer struct {
 	Renderer
+	path       string
+	driverID   string
 	handle     string
 	apiVersion string
 	connected  bool
@@ -121,6 +124,7 @@ const DefaultTimeout = 5 * time.Second
 const (
 	deviceClass    = "sensory-effect"
 	pathRemote     = "remote"
+	pathLocal      = "local"
 	stateStopped   = "stopped"
 	statePlaying   = "playing"
 	statePrepared  = "prepared"
@@ -149,6 +153,8 @@ func Filters() []string {
 		topics.RemoteEffectRegistry(),
 		topics.RemoteEffectFromDeviceFilter(),
 		topics.EffectCommandFilter(),
+		topics.LocalEffectRegistrationFilter(),
+		topics.LocalEffectEventsFilter(),
 	}
 }
 
@@ -188,6 +194,14 @@ func (m *Manager) handle(ctx context.Context, topic string, payload []byte) {
 	}
 	if rendererID, found := topics.EffectCommand(topic); found {
 		m.receiveCommand(ctx, rendererID, payload)
+		return
+	}
+	if driverID, found := topics.LocalEffectRegistrationDriver(topic); found {
+		m.receiveLocalRegistration(ctx, driverID, payload)
+		return
+	}
+	if _, found := topics.LocalEffectEventsDriver(topic); found {
+		m.receiveLocalEvent(ctx, payload)
 	}
 }
 
@@ -287,6 +301,9 @@ func (m *Manager) sendToRenderer(ctx context.Context, current *renderer, message
 	if err != nil {
 		return err
 	}
+	if current.path == pathLocal {
+		return m.publisher.PublishEvent(ctx, topics.LocalEffectCommand(current.driverID), payload)
+	}
 	return m.publisher.PublishEvent(ctx, topics.RemoteEffectToDevice(current.handle), payload)
 }
 
@@ -342,17 +359,23 @@ func (m *Manager) publish(ctx context.Context, topic string, message any) {
 	}
 }
 
-// The fields of sensory-effect-renderer:{rendererId}.
+// The fields of sensory-effect-renderer:{rendererId}: the driverId of a
+// local renderer, or the handle and the API version of a remote one.
 func (r *renderer) fields() map[string]string {
 	types, _ := json.Marshal(r.SupportedTypes)
 	capabilities, _ := json.Marshal(r.Capabilities)
-	return map[string]string{
-		"path":           pathRemote,
-		"handle":         r.handle,
-		"apiVersion":     r.apiVersion,
+	fields := map[string]string{
+		"path":           r.path,
 		"supportedTypes": string(types),
 		"capabilities":   string(capabilities),
 	}
+	if r.path == pathLocal {
+		fields["driverId"] = r.driverID
+		return fields
+	}
+	fields["handle"] = r.handle
+	fields["apiVersion"] = r.apiVersion
+	return fields
 }
 
 // Keeps the capabilities of the types that stay; a new type is stopped.

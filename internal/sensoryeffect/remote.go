@@ -27,11 +27,14 @@ type wireCapabilityName struct {
 
 // Table A.44.
 type wireCapabilityReport struct {
-	Type         string `json:"type"`
-	Capabilities []struct {
-		Name  string          `json:"name"`
-		Value json.RawMessage `json:"value"`
-	} `json:"capabilities"`
+	Type         string           `json:"type"`
+	Capabilities []wireNamedValue `json:"capabilities"`
+}
+
+// A capability as Table A.44 informs it.
+type wireNamedValue struct {
+	Name  string          `json:"name"`
+	Value json.RawMessage `json:"value"`
 }
 
 // The capabilities of Table A.45, asked for each type, and the state,
@@ -129,7 +132,7 @@ func (m *Manager) syncRemote(ctx context.Context, apiVersion string, handle stri
 	event := "updated"
 	wasConnected := false
 	if current == nil {
-		current = &renderer{Renderer: Renderer{ID: newID()}, handle: handle, apiVersion: apiVersion}
+		current = &renderer{Renderer: Renderer{ID: newID()}, path: pathRemote, handle: handle, apiVersion: apiVersion}
 		event = "added"
 	} else {
 		wasConnected = current.connected
@@ -187,7 +190,7 @@ func (m *Manager) receiveFromDevice(ctx context.Context, handle string, payload 
 }
 
 // Table A.44: location and preparationTime, in seconds (Table A.45), and the
-// state, of Table C.81; other capabilities are not kept.
+// state, of Table C.81.
 func (m *Manager) receiveCapabilities(ctx context.Context, current *renderer, payload []byte) {
 	var wire wireCapabilityReport
 	if err := json.Unmarshal(payload, &wire); err != nil {
@@ -199,33 +202,7 @@ func (m *Manager) receiveCapabilities(ctx context.Context, current *renderer, pa
 		slog.Error("capability of a type the renderer does not support", "rendererId", current.ID, "type", wire.Type)
 		return
 	}
-	for _, reported := range wire.Capabilities {
-		switch reported.Name {
-		case capabilityLocation:
-			var location string
-			if err := json.Unmarshal(reported.Value, &location); err != nil || location == "" {
-				slog.Error("location is not a text", "rendererId", current.ID)
-				continue
-			}
-			capability.Location = location
-		case capabilityPreparationTime:
-			var seconds int64
-			if err := json.Unmarshal(reported.Value, &seconds); err != nil || seconds < 0 {
-				slog.Error("preparationTime is not a whole number of seconds", "rendererId", current.ID)
-				continue
-			}
-			millis := seconds * millisPerSecond
-			capability.PreparationTime = &millis
-		case capabilityState:
-			var state string
-			if err := json.Unmarshal(reported.Value, &state); err != nil || !slices.Contains(states, state) {
-				slog.Error("state is not one of Table C.81", "rendererId", current.ID)
-				continue
-			}
-			capability.State = state
-		default:
-		}
-	}
+	applyCapabilities(current.ID, capability, wire.Capabilities, millisPerSecond)
 	m.save(ctx, current, "updated")
 }
 
@@ -265,4 +242,36 @@ func effectTypesOf(registered []string, handle string) ([]string, map[string]str
 		deviceTypes[effectType] = name
 	}
 	return supportedTypes, deviceTypes
+}
+
+// Takes location, preparationTime, times millisPerUnit, and state; other
+// capabilities are not kept, and an invalid value is logged and left out.
+func applyCapabilities(rendererID string, capability *Capability, reported []wireNamedValue, millisPerUnit int64) {
+	for _, named := range reported {
+		switch named.Name {
+		case capabilityLocation:
+			var location string
+			if err := json.Unmarshal(named.Value, &location); err != nil || location == "" {
+				slog.Error("location is not a text", "rendererId", rendererID)
+				continue
+			}
+			capability.Location = location
+		case capabilityPreparationTime:
+			var units int64
+			if err := json.Unmarshal(named.Value, &units); err != nil || units < 0 {
+				slog.Error("preparationTime is not a whole non-negative number", "rendererId", rendererID)
+				continue
+			}
+			millis := units * millisPerUnit
+			capability.PreparationTime = &millis
+		case capabilityState:
+			var state string
+			if err := json.Unmarshal(named.Value, &state); err != nil || !slices.Contains(states, state) {
+				slog.Error("state is not one of Table C.81", "rendererId", rendererID)
+				continue
+			}
+			capability.State = state
+		default:
+		}
+	}
 }
