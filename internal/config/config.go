@@ -100,13 +100,9 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	levelName := os.Getenv("LOG_LEVEL")
-	if levelName == "" {
-		levelName = "INFO"
-	}
-	level, known := logLevels[levelName]
-	if !known {
-		return Config{}, fmt.Errorf("LOG_LEVEL must be ERROR, INFO or DEBUG; got '%s'", levelName)
+	level, err := logLevel(os.Getenv("LOG_LEVEL"))
+	if err != nil {
+		return Config{}, err
 	}
 	return Config{
 		MQTTURL:          mqttURL,
@@ -121,6 +117,18 @@ func Load() (Config, error) {
 		Capabilities:     capabilities,
 		LogLevel:         level,
 	}, nil
+}
+
+// LOG_LEVEL is ERROR, INFO or DEBUG; empty gives INFO.
+func logLevel(name string) (slog.Level, error) {
+	if name == "" {
+		name = "INFO"
+	}
+	level, known := logLevels[name]
+	if !known {
+		return 0, fmt.Errorf("LOG_LEVEL must be ERROR, INFO or DEBUG; got '%s'", name)
+	}
+	return level, nil
 }
 
 // MQTT_HOST is host or host:port, as in the other services.

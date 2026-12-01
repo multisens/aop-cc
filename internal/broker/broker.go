@@ -34,6 +34,7 @@ type Client struct {
 	server        *url.URL
 	clientID      string
 	subscriptions []Subscription
+	willTopic     string
 	manager       *autopaho.ConnectionManager
 }
 
@@ -60,6 +61,13 @@ func (c *Client) Subscribe(subscription Subscription) {
 	c.subscriptions = append(c.subscriptions, subscription)
 }
 
+// ClearOnDisconnect makes the broker clear the retained message of the
+// topic when the connection ends without a disconnection: the last will is
+// an empty retained message. Called before Connect.
+func (c *Client) ClearOnDisconnect(topic string) {
+	c.willTopic = topic
+}
+
 // Connect starts the connection; Publish fails while it is down.
 func (c *Client) Connect(ctx context.Context) error {
 	router := paho.NewStandardRouter()
@@ -69,7 +77,7 @@ func (c *Client) Connect(ctx context.Context) error {
 			receive(message.Topic, message.Payload)
 		})
 	}
-	manager, err := autopaho.NewConnection(ctx, autopaho.ClientConfig{
+	config := autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{c.server},
 		KeepAlive:                     keepAliveSeconds,
 		CleanStartOnInitialConnection: true,
@@ -90,7 +98,11 @@ func (c *Client) Connect(ctx context.Context) error {
 				},
 			},
 		},
-	})
+	}
+	if c.willTopic != "" {
+		config.SetWillMessage(c.willTopic, []byte{}, 1, true)
+	}
+	manager, err := autopaho.NewConnection(ctx, config)
 	if err != nil {
 		return err
 	}
