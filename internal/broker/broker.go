@@ -62,8 +62,8 @@ func (c *Client) Subscribe(subscription Subscription) {
 }
 
 // ClearOnDisconnect makes the broker clear the retained message of the
-// topic when the connection ends without a disconnection: the last will is
-// an empty retained message. Called before Connect.
+// topic as soon as the connection ends without a disconnection: the last
+// will is an empty retained message, with no delay. Called before Connect.
 func (c *Client) ClearOnDisconnect(topic string) {
 	c.willTopic = topic
 }
@@ -100,7 +100,8 @@ func (c *Client) Connect(ctx context.Context) error {
 		},
 	}
 	if c.willTopic != "" {
-		config.SetWillMessage(c.willTopic, []byte{}, 1, true)
+		config.WillMessage = &paho.WillMessage{Topic: c.willTopic, Payload: []byte{}, QoS: 1, Retain: true}
+		config.WillProperties = &paho.WillProperties{}
 	}
 	manager, err := autopaho.NewConnection(ctx, config)
 	if err != nil {

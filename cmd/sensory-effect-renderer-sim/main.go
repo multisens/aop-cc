@@ -30,6 +30,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// The connection outlives the signal, to clear the registration.
+	connection, closeConnection := context.WithCancel(context.Background())
+	defer closeConnection()
 
 	client := broker.New(settings.MQTTURL, "sensory-effect-renderer-"+settings.DriverID)
 	client.ClearOnDisconnect(topics.LocalEffectRegistration(settings.DriverID))
@@ -37,7 +40,7 @@ func main() {
 	for _, filter := range renderer.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: renderer.Receive})
 	}
-	if err := client.Connect(ctx); err != nil {
+	if err := client.Connect(connection); err != nil {
 		slog.Error("MQTT client not started", "error", err)
 		os.Exit(1)
 	}
