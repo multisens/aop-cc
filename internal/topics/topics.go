@@ -32,6 +32,7 @@ const (
 	llsBase           = "tlm/lls"
 	slsBase           = "tlm/sls"
 	tlBase            = "tlm"
+	servicesTopic     = "aop/services"
 	lifecycleBase     = "aop/application-lifecycle-manager"
 	remoteEffectsBase = "aop/remote-devices/sensory-effect"
 	effectsBase       = "aop/sensory-effect-manager/renderers"
@@ -229,6 +230,12 @@ func EndRequest() string {
 // Scan is <tl>/scan.
 func Scan() string {
 	return tlBase + "/scan"
+}
+
+// Services is the list of the Bootstrap Applications of the Application
+// Catalog, in the order of presentation, retained.
+func Services() string {
+	return servicesTopic
 }
 
 // RemoteEffectRegistry is the change of a registration of the

@@ -1,8 +1,8 @@
 // Command aop-cc is the Common Core component of the platform: the
 // acquisition of the transport layer signaling and what derives from it for
-// the files of the applications, the object proxy, the Application Context
-// Cache, the application lifecycle manager, the platform capabilities and
-// the sensory effect manager.
+// the Application Catalog and the files of the applications, the object
+// proxy, the Application Context Cache, the application lifecycle manager,
+// the platform capabilities and the sensory effect manager.
 package main
 
 import (
@@ -24,6 +24,7 @@ import (
 	"github.com/multisens/aop-cc/internal/broker"
 	"github.com/multisens/aop-cc/internal/cache"
 	"github.com/multisens/aop-cc/internal/capabilities"
+	"github.com/multisens/aop-cc/internal/catalog"
 	"github.com/multisens/aop-cc/internal/config"
 	"github.com/multisens/aop-cc/internal/lifecycle"
 	"github.com/multisens/aop-cc/internal/origin"
@@ -92,6 +93,10 @@ func main() {
 	for _, filter := range appsignaling.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: appSignaling.Receive})
 	}
+	catalogCalculator := catalog.New(store, client)
+	for _, filter := range catalog.Filters() {
+		client.Subscribe(broker.Subscription{Filter: filter, Receive: catalogCalculator.Receive})
+	}
 	lifecycleManager := lifecycle.New(client, store, cacheClient, origins, time.Now)
 	for _, filter := range lifecycle.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: lifecycleManager.Receive})
@@ -113,6 +118,7 @@ func main() {
 	go objectProxy.RunEvents(ctx)
 	go contextCache.Run(ctx)
 	go appSignaling.Run(ctx)
+	go catalogCalculator.Run(ctx)
 	go platformCapabilities.Run(ctx)
 	go lifecycleManager.Run(ctx)
 	go effectManager.Run(ctx)

@@ -63,6 +63,23 @@ type RemoteDevice struct {
 	State          string
 }
 
+// AnnouncedService is a record of services:announced: a Bootstrap
+// Application of the Application Catalog, with its place among the items.
+type AnnouncedService struct {
+	GlobalServiceID  string          `json:"-"`
+	Bsid             int             `json:"bsid"`
+	ServiceID        int             `json:"serviceId"`
+	MajorChannelNo   *int            `json:"majorChannelNo,omitempty"`
+	MinorChannelNo   *int            `json:"minorChannelNo,omitempty"`
+	MainAvOverTheAir bool            `json:"mainAvOverTheAir"`
+	ReceptionQuality int             `json:"receptionQuality"`
+	GroupingType     string          `json:"groupingType,omitempty"`
+	Configuration    string          `json:"configuration"`
+	Position         int             `json:"position"`
+	GroupedUnder     string          `json:"groupedUnder,omitempty"`
+	BAM              json.RawMessage `json:"bam"`
+}
+
 // Store is the Redis client of the service.
 type Store struct {
 	client *redis.Client
@@ -82,6 +99,14 @@ const (
 	readTimeout  = 1500 * time.Millisecond
 	writeTimeout = 1500 * time.Millisecond
 	maxRetries   = 1
+)
+
+// The key of the Application Catalog and the error of a key of another
+// type.
+const (
+	announcedServicesKey = "services:announced"
+	wrongTypePrefix      = "WRONGTYPE"
+	schemaRefusalPrefix  = "TV30SCHEMA "
 )
 
 // The API version whose registrations are prefixed, and the size of each
@@ -159,6 +184,45 @@ func (s *Store) AppFiles(ctx context.Context, serviceContextID string, files map
 // AppSignalingClear deletes every app:contexts:* and app:files:*.
 func (s *Store) AppSignalingClear(ctx context.Context) error {
 	return s.fcall(ctx, "tv30_app_signaling_clear")
+}
+
+// AnnouncedServices rewrites services:announced with the records; none
+// deletes it.
+func (s *Store) AnnouncedServices(ctx context.Context, services []AnnouncedService) error {
+	args := []string{}
+	for _, service := range services {
+		record, err := json.Marshal(service)
+		if err != nil {
+			return err
+		}
+		args = append(args, service.GlobalServiceID, string(record))
+	}
+	return s.fcall(ctx, "tv30_announced_services", args...)
+}
+
+// AnnouncedServicesRead reads services:announced, in the order of the
+// position; a key of another type counts as empty.
+func (s *Store) AnnouncedServicesRead(ctx context.Context) ([]AnnouncedService, error) {
+	fields, err := s.client.HGetAll(ctx, announcedServicesKey).Result()
+	if err != nil && strings.HasPrefix(err.Error(), wrongTypePrefix) {
+		return []AnnouncedService{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	services := []AnnouncedService{}
+	for globalServiceID, encoded := range fields {
+		var service AnnouncedService
+		if err := json.Unmarshal([]byte(encoded), &service); err != nil {
+			return nil, fmt.Errorf("%s of %s: %w", announcedServicesKey, globalServiceID, err)
+		}
+		service.GlobalServiceID = globalServiceID
+		services = append(services, service)
+	}
+	slices.SortFunc(services, func(one AnnouncedService, other AnnouncedService) int {
+		return one.Position - other.Position
+	})
+	return services, nil
 }
 
 // CachePut stores a file of an Application Context ID of a DTV service
@@ -319,6 +383,12 @@ func (s *Store) RemoteDeviceHandles(ctx context.Context, apiVersion string) ([]s
 		handles = append(handles, strings.TrimPrefix(iterator.Val(), prefix))
 	}
 	return handles, iterator.Err()
+}
+
+// IsSchemaRefusal tells a refusal of the function by the schema, with
+// nothing written, from another failure.
+func IsSchemaRefusal(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), schemaRefusalPrefix)
 }
 
 // Close closes the client.

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -169,5 +170,55 @@ func TestContractSensoryEffects(t *testing.T) {
 	}
 	if err := store.fcall(ctx, "tv30_remote_devices_clear"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The Application Catalog: written whole, read in the order of the
+// position, a record outside the schema refused.
+func TestContractAnnouncedServices(t *testing.T) {
+	address := os.Getenv("TV30_REDIS_TEST")
+	if address == "" {
+		t.Skip("TV30_REDIS_TEST not set")
+	}
+	ctx := context.Background()
+	store := New(address)
+	defer store.Close()
+
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg"/>`
+	bam := func(globalServiceID string, appName string) json.RawMessage {
+		encoded, _ := json.Marshal(map[string]any{"globalServiceId": globalServiceID, "appVersion": 1,
+			"appName": appName, "appIcon": svg, "bannerIcon": svg, "backgroundColor": "#000000",
+			"foregroundColor": "#ffffff"})
+		return encoded
+	}
+	major := 10
+	minor := 1
+	services := []AnnouncedService{
+		{GlobalServiceID: "urn:tv30:service:b", Bsid: 10, ServiceID: 2, MajorChannelNo: &major, MinorChannelNo: &minor,
+			MainAvOverTheAir: true, ReceptionQuality: 80, GroupingType: "mandatoryGrouping",
+			Configuration: "Broadcast", Position: 1, BAM: bam("urn:tv30:service:b", "B")},
+		{GlobalServiceID: "urn:tv30:service:a", Bsid: 10, ServiceID: 1, MainAvOverTheAir: false,
+			ReceptionQuality: 80, GroupingType: "mandatoryGrouping", Configuration: "Broadband", Position: 2,
+			GroupedUnder: "urn:tv30:service:b", BAM: bam("urn:tv30:service:a", "A")},
+	}
+	if err := store.AnnouncedServices(ctx, services); err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.AnnouncedServicesRead(ctx)
+	if err != nil || len(read) != 2 || read[0].GlobalServiceID != "urn:tv30:service:b" ||
+		read[1].GroupedUnder != "urn:tv30:service:b" || *read[0].MajorChannelNo != major {
+		t.Fatalf("read: %+v %v", read, err)
+	}
+	refused := services[:1]
+	refused[0].Configuration = "Satellite"
+	err = store.AnnouncedServices(ctx, refused)
+	if !IsSchemaRefusal(err) {
+		t.Fatalf("configuration outside the schema accepted: %v", err)
+	}
+	if err := store.AnnouncedServices(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := store.AnnouncedServicesRead(ctx); err != nil || len(read) != 0 {
+		t.Fatalf("empty catalog: %+v %v", read, err)
 	}
 }
