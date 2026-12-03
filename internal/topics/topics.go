@@ -20,6 +20,7 @@ const (
 	STSID = "stsid"
 	USBD  = "usbd"
 	BALD  = "bald"
+	MPD   = "mpd"
 )
 
 // Object events of 5.6.
@@ -168,6 +169,12 @@ func EmissionServiceID(topic string) (int, bool) {
 		return 0, false
 	}
 	return serviceID, true
+}
+
+// Media is <tl>/media: the media of the tuned service for the Persistent
+// Media Player, retained.
+func Media() string {
+	return tlBase + "/media"
 }
 
 // Tuned is <tl>/tuned.

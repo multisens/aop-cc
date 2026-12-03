@@ -1,8 +1,9 @@
 // Command aop-cc is the Common Core component of the platform: the
 // acquisition of the transport layer signaling and what derives from it for
-// the Application Catalog and the files of the applications, the object
-// proxy, the Application Context Cache, the application lifecycle manager,
-// the platform capabilities and the sensory effect manager.
+// the Application Catalog, the media of the tuned service and the files of
+// the applications, the object proxy, the Application Context Cache, the
+// application lifecycle manager, the platform capabilities and the sensory
+// effect manager.
 package main
 
 import (
@@ -26,6 +27,7 @@ import (
 	"github.com/multisens/aop-cc/internal/capabilities"
 	"github.com/multisens/aop-cc/internal/catalog"
 	"github.com/multisens/aop-cc/internal/config"
+	"github.com/multisens/aop-cc/internal/dashstreams"
 	"github.com/multisens/aop-cc/internal/lifecycle"
 	"github.com/multisens/aop-cc/internal/origin"
 	"github.com/multisens/aop-cc/internal/proxy"
@@ -67,6 +69,11 @@ func main() {
 	}
 	slog.Info("application context cache started", "port", settings.CachePort)
 	objectProxy := proxy.New(origin.New(), time.Now, client, origins, cacheClient)
+	mediaStreams := dashstreams.New(client, origins)
+	objectProxy.HandleService(dashstreams.RoutePattern, mediaStreams)
+	for _, filter := range dashstreams.Filters() {
+		client.Subscribe(broker.Subscription{Filter: filter, Receive: mediaStreams.Receive})
+	}
 	server, err := listen(settings.ObjectProxyPort, objectProxy.Handler())
 	if err != nil {
 		slog.Error("object proxy not started", "error", err)
@@ -119,6 +126,7 @@ func main() {
 	go contextCache.Run(ctx)
 	go appSignaling.Run(ctx)
 	go catalogCalculator.Run(ctx)
+	go mediaStreams.Run(ctx)
 	go platformCapabilities.Run(ctx)
 	go lifecycleManager.Run(ctx)
 	go effectManager.Run(ctx)

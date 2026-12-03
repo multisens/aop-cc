@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -58,7 +59,9 @@ type Proxy struct {
 	packages    map[packageKey][]carousel.Part
 	// Servers of the broadband applications of each service, by label.
 	broadband map[int]map[string]string
-	changed   chan struct{}
+	// The routes of the origin of the proxy outside the application origins.
+	services *http.ServeMux
+	changed  chan struct{}
 }
 
 // Tuning is the content of <tl>/tuned.
@@ -84,7 +87,7 @@ type wireTuning struct {
 // New gives a Proxy without anything received.
 func New(client *origin.Client, now func() time.Time, events EventPublisher, origins Origins,
 	cache CacheReader) *Proxy {
-	return &Proxy{
+	proxy := &Proxy{
 		origin:      client,
 		now:         now,
 		events:      events,
@@ -96,8 +99,17 @@ func New(client *origin.Client, now func() time.Time, events EventPublisher, ori
 		patterns:    map[int]carousel.BasePatterns{},
 		packages:    map[packageKey][]carousel.Part{},
 		broadband:   map[int]map[string]string{},
+		services:    http.NewServeMux(),
 		changed:     make(chan struct{}, 1),
 	}
+	proxy.services.HandleFunc("GET /svc/{serviceId}/{path...}", proxy.serveService)
+	return proxy
+}
+
+// HandleService adds a route of another component to the origin of the
+// proxy, outside the application origins; called before serving.
+func (p *Proxy) HandleService(pattern string, handler http.Handler) {
+	p.services.Handle(pattern, handler)
 }
 
 // Filters are the topics the proxy subscribes to.

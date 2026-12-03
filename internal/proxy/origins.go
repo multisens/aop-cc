@@ -41,9 +41,14 @@ func (o Origins) BroadbandOrigin(appContextID string) string {
 	return fmt.Sprintf("http://%s.%s%s", BroadbandLabel(appContextID), o.AppsDomain, o.portSuffix())
 }
 
+// Base is <comporta>, as the browser reaches it, without the final '/'.
+func (o Origins) Base() string {
+	return fmt.Sprintf("http://%s%s", o.AppsDomain, o.portSuffix())
+}
+
 // ServiceBase is <comporta>/svc/{serviceId}/, as the browser reaches it.
 func (o Origins) ServiceBase(serviceID int) string {
-	return fmt.Sprintf("http://%s%s/svc/%d/", o.AppsDomain, o.portSuffix(), serviceID)
+	return fmt.Sprintf("%s/svc/%d/", o.Base(), serviceID)
 }
 
 // hostLabel is the context or broadband label of a Host header under the

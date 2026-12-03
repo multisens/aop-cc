@@ -60,15 +60,14 @@ const broadcastMethods = "GET, HEAD"
 // (GET and HEAD); under a broadband origin, any method, passed on to the
 // server of the broadband application; under a context origin, the
 // application family (GET and HEAD) and the CORS preflight (OPTIONS);
-// otherwise /svc/{serviceId}/{path}, the service family (GET and HEAD). Any
-// other method is 405. The body of an error says the reason in text.
+// otherwise /svc/{serviceId}/{path}, the service family (GET and HEAD), and
+// the routes added by HandleService. Any other method is 405. The body of an
+// error says the reason in text.
 func (p *Proxy) Handler() http.Handler {
-	services := http.NewServeMux()
-	services.HandleFunc("GET /svc/{serviceId}/{path...}", p.serveService)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		label, isApplication := p.origins.hostLabel(r.Host)
 		if !isApplication {
-			services.ServeHTTP(w, r)
+			p.services.ServeHTTP(w, r)
 			return
 		}
 		isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
