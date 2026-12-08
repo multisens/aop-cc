@@ -3,6 +3,7 @@ package sensoryeffect
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 )
@@ -37,6 +38,26 @@ type wireNamedValue struct {
 	Value json.RawMessage `json:"value"`
 }
 
+// Table A.42. appId is left out when no broadcaster application is
+// running.
+type wireEffectNode struct {
+	NodeID     string            `json:"nodeId"`
+	Type       string            `json:"type"`
+	AppID      string            `json:"appId,omitempty"`
+	Properties []json.RawMessage `json:"properties"`
+}
+
+// Table A.32: label and value only on an attribution, which names the
+// property in label.
+type wireNodeAction struct {
+	NodeID    string          `json:"nodeId"`
+	Label     string          `json:"label,omitempty"`
+	AppID     string          `json:"appId,omitempty"`
+	EventType string          `json:"eventType"`
+	Action    string          `json:"action"`
+	Value     json.RawMessage `json:"value,omitempty"`
+}
+
 // The capabilities of Table A.45, asked for each type, and the state,
 // taken when the device sends it.
 const (
@@ -46,6 +67,19 @@ const (
 	millisPerSecond           = 1000
 	stateConnected            = "connected"
 	apiVersionV2              = "2.0"
+)
+
+// The actions of Table C.83 and the events of Table A.32.
+const (
+	actionPrepare     = "prepare"
+	actionStart       = "start"
+	actionPause       = "pause"
+	actionResume      = "resume"
+	actionStop        = "stop"
+	actionSet         = "set"
+	eventPresentation = "presentation"
+	eventPreparation  = "preparation"
+	eventAttribution  = "attribution"
 )
 
 // The API versions that serve C.6.15.
@@ -63,6 +97,18 @@ var effectTypes = map[string]string{
 	"FogType":         "FogEffect",
 	"SprayingEffect":  "SprayingEffect",
 	"FogEffect":       "FogEffect",
+}
+
+// The type of A.3.19, used in Tables A.42 and A.43, of each type of Table
+// C.81.
+var nodeTypes = map[string]string{
+	"LightType":       "LightType",
+	"TemperatureType": "TemperatureType",
+	"WindType":        "WindType",
+	"VibrationType":   "VibrationType",
+	"SprayingEffect":  "SprayingType",
+	"ScentType":       "ScentType",
+	"FogEffect":       "FogType",
 }
 
 // The states of Table C.81.
@@ -137,9 +183,8 @@ func (m *Manager) syncRemote(ctx context.Context, apiVersion string, handle stri
 	} else {
 		wasConnected = current.connected
 	}
-	supportedTypes, deviceTypes := effectTypesOf(device.SupportedTypes, handle)
+	supportedTypes := effectTypesOf(device.SupportedTypes, handle)
 	current.setTypes(supportedTypes)
-	current.deviceTypes = deviceTypes
 	current.connected = isConnected
 	m.save(ctx, current, event)
 	if isConnected && !wasConnected {
@@ -151,7 +196,7 @@ func (m *Manager) syncRemote(ctx context.Context, apiVersion string, handle stri
 func (m *Manager) requestCapabilities(ctx context.Context, current *renderer) {
 	for _, effectType := range current.SupportedTypes {
 		request := wireCapabilityRequest{
-			Type:         current.deviceTypes[effectType],
+			Type:         nodeTypes[effectType],
 			Capabilities: []wireCapabilityName{{Name: capabilityLocation}, {Name: capabilityPreparationTime}},
 		}
 		if err := m.sendToRenderer(ctx, current, request); err != nil {
@@ -224,24 +269,22 @@ func (m *Manager) remoteByHandle(handle string) *renderer {
 	return nil
 }
 
-// The types of Table C.81 of the registered types, and the name the device
-// gave each one; a type outside Table A.41 is logged and left out.
-func effectTypesOf(registered []string, handle string) ([]string, map[string]string) {
+// The types of Table C.81 of the registered types, once each; a type
+// outside Table A.41 is logged and left out.
+func effectTypesOf(registered []string, handle string) []string {
 	supportedTypes := []string{}
-	deviceTypes := map[string]string{}
 	for _, name := range registered {
 		effectType, found := effectTypes[name]
 		if !found {
 			slog.Error("type outside Table A.41 left out", "handle", handle, "type", name)
 			continue
 		}
-		if _, repeated := deviceTypes[effectType]; repeated {
+		if slices.Contains(supportedTypes, effectType) {
 			continue
 		}
 		supportedTypes = append(supportedTypes, effectType)
-		deviceTypes[effectType] = name
 	}
-	return supportedTypes, deviceTypes
+	return supportedTypes
 }
 
 // Takes location, preparationTime, times millisPerUnit, and state; other
@@ -273,5 +316,98 @@ func applyCapabilities(rendererID string, capability *Capability, reported []wir
 			capability.State = state
 		default:
 		}
+	}
+}
+
+// The command of C.6.16.3 to the SE Presentation Engine: the node (Table
+// A.42), with the properties of the command, before its first action; an
+// attribution (Table A.32) for each property of set, or of a command on a
+// node already sent; and the action (Table A.32), but for set. Gives how
+// many messages of Table A.32 it sent.
+func (m *Manager) sendToEngine(ctx context.Context, current *renderer, nodeID string, action string,
+	properties []json.RawMessage) (int, error) {
+	appID, err := m.runningAppID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	effect := m.nodes[nodeID]
+	attributed := properties
+	if !effect.announced && action != actionSet {
+		attributed = nil
+	}
+	actions, err := nodeActions(nodeID, appID, action, attributed)
+	if err != nil {
+		return 0, err
+	}
+	if !effect.announced {
+		announced := wireEffectNode{NodeID: nodeID, Type: nodeTypes[effect.effectType], AppID: appID, Properties: properties}
+		if err := m.sendToRenderer(ctx, current, announced); err != nil {
+			return 0, err
+		}
+		effect.announced = true
+		m.nodes[nodeID] = effect
+	}
+	for _, sent := range actions {
+		if err := m.sendToRenderer(ctx, current, sent); err != nil {
+			return 0, err
+		}
+	}
+	return len(actions), nil
+}
+
+// The appId of the running broadcaster application; empty when none runs.
+func (m *Manager) runningAppID(ctx context.Context) (string, error) {
+	app, found, err := m.store.CurrentAppRead(ctx)
+	if err != nil {
+		return "", fmt.Errorf("running application not read: %w", err)
+	}
+	if !found {
+		return "", nil
+	}
+	return app.AppID, nil
+}
+
+// The messages of Table A.32 of a command: an attribution for each of the
+// properties, then the action, but for set; an error when there is none.
+func nodeActions(nodeID string, appID string, action string, properties []json.RawMessage) ([]wireNodeAction, error) {
+	actions := []wireNodeAction{}
+	for _, property := range properties {
+		var named wireNamedValue
+		if err := json.Unmarshal(property, &named); err != nil {
+			return nil, fmt.Errorf("property does not decode: %w", err)
+		}
+		attribution := wireNodeAction{
+			NodeID:    nodeID,
+			Label:     named.Name,
+			AppID:     appID,
+			EventType: eventAttribution,
+			Action:    actionStart,
+			Value:     named.Value,
+		}
+		actions = append(actions, attribution)
+	}
+	if action != actionSet {
+		eventType, nodeAction, found := nodeActionOf(action)
+		if !found {
+			return nil, fmt.Errorf("action %q has no message of Table A.32", action)
+		}
+		actions = append(actions, wireNodeAction{NodeID: nodeID, AppID: appID, EventType: eventType, Action: nodeAction})
+	}
+	if len(actions) == 0 {
+		return nil, fmt.Errorf("command %q gives no message of Table A.32", action)
+	}
+	return actions, nil
+}
+
+// The eventType and action of Table A.32 of an action of Table C.83 other
+// than set.
+func nodeActionOf(action string) (string, string, bool) {
+	switch action {
+	case actionPrepare:
+		return eventPreparation, actionStart, true
+	case actionStart, actionPause, actionResume, actionStop:
+		return eventPresentation, action, true
+	default:
+		return "", "", false
 	}
 }

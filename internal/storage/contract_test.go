@@ -41,12 +41,19 @@ func TestContractFunctions(t *testing.T) {
 	if err := store.CurrentApp(ctx, app); err != nil {
 		t.Fatal(err)
 	}
+	running, found, err := store.CurrentAppRead(ctx)
+	if err != nil || !found || running != app {
+		t.Fatalf("running application read back: %+v %v %v", running, found, err)
+	}
 	err = store.CurrentApp(ctx, App{ServiceContextID: "urn:tv30:service:1", AppID: "", Origin: origins[1]})
 	if err == nil || !strings.Contains(err.Error(), "TV30SCHEMA") {
 		t.Fatalf("empty appId accepted: %v", err)
 	}
 	if err := store.ClearCurrentApp(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if _, found, err := store.CurrentAppRead(ctx); err != nil || found {
+		t.Fatalf("running application after the clear: %v %v", found, err)
 	}
 	if err := store.OriginsClear(ctx); err != nil {
 		t.Fatal(err)

@@ -101,10 +101,11 @@ const (
 	maxRetries   = 1
 )
 
-// The key of the Application Catalog and the error of a key of another
-// type.
+// The keys of the Application Catalog and of the running application, and
+// the error of a key of another type.
 const (
 	announcedServicesKey = "services:announced"
+	currentAppKey        = "session:current-app"
 	wrongTypePrefix      = "WRONGTYPE"
 	schemaRefusalPrefix  = "TV30SCHEMA "
 )
@@ -155,6 +156,20 @@ func (s *Store) CurrentApp(ctx context.Context, app App) error {
 // ClearCurrentApp deletes session:current-app.
 func (s *Store) ClearCurrentApp(ctx context.Context) error {
 	return s.fcall(ctx, "tv30_current_app")
+}
+
+// CurrentAppRead reads session:current-app; false when no broadcaster
+// application is running.
+func (s *Store) CurrentAppRead(ctx context.Context) (App, bool, error) {
+	fields, err := s.client.HGetAll(ctx, currentAppKey).Result()
+	if err != nil {
+		return App{}, false, err
+	}
+	if len(fields) == 0 {
+		return App{}, false, nil
+	}
+	app := App{ServiceContextID: fields["serviceContextId"], AppID: fields["appId"], Origin: fields["origin"]}
+	return app, true, nil
 }
 
 // AppContexts rewrites app:contexts:{serviceContextId} with the

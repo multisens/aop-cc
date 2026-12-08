@@ -24,13 +24,15 @@ type Publisher interface {
 	PublishEvent(ctx context.Context, topic string, payload []byte) error
 }
 
-// Store keeps the registry and reads the registrations of C.6.15.
+// Store keeps the registry and reads the registrations of C.6.15 and the
+// running broadcaster application.
 type Store interface {
 	SensoryEffectRendererWrite(ctx context.Context, rendererID string, fields map[string]string) error
 	SensoryEffectRendererRemove(ctx context.Context, rendererID string) error
 	SensoryEffectRenderersClear(ctx context.Context) error
 	RemoteDevice(ctx context.Context, apiVersion string, handle string) (storage.RemoteDevice, bool, error)
 	RemoteDeviceHandles(ctx context.Context, apiVersion string) ([]string, error)
+	CurrentAppRead(ctx context.Context) (storage.App, bool, error)
 }
 
 // Manager keeps the registry; every change runs in Run, one at a time.
@@ -68,17 +70,19 @@ type renderer struct {
 	handle     string
 	apiVersion string
 	connected  bool
-	// The name of each type of Table C.81 as the device registered it.
-	deviceTypes map[string]string
 }
 
 type node struct {
 	rendererID string
 	effectType string
+	// Whether the SE Presentation Engine already got the node (Table A.42).
+	announced bool
 }
 
+// The command waiting, with how many notifications it still waits for.
 type command struct {
 	requestID string
+	remaining int
 	timer     *time.Timer
 }
 
@@ -90,7 +94,7 @@ type wireCommand struct {
 	Properties []json.RawMessage `json:"properties"`
 }
 
-// The command to the renderer, in the vocabulary of Table C.83.
+// The command to the local renderer, in the vocabulary of Table C.83.
 type wireRendererCommand struct {
 	NodeID     string            `json:"nodeId"`
 	EffectType string            `json:"effectType"`
@@ -228,8 +232,8 @@ func (m *Manager) receiveCommand(ctx context.Context, rendererID string, payload
 	if properties == nil {
 		properties = []json.RawMessage{}
 	}
-	sent := wireRendererCommand{NodeID: nodeID, EffectType: wire.EffectType, Action: wire.Action, Properties: properties}
-	if err := m.sendToRenderer(ctx, current, sent); err != nil {
+	sent, err := m.sendCommand(ctx, current, nodeID, wire.Action, properties)
+	if err != nil {
 		slog.Error("command not sent to the renderer", "rendererId", rendererID, "error", err)
 		m.publishResult(ctx, rendererID, wireResult{RequestID: wire.RequestID, Error: notActuated})
 		return
@@ -240,7 +244,7 @@ func (m *Manager) receiveCommand(ctx context.Context, rendererID string, payload
 			m.expire(ctx, nodeID, requestID)
 		}
 	})
-	m.pending[nodeID] = command{requestID: requestID, timer: timer}
+	m.pending[nodeID] = command{requestID: requestID, remaining: sent, timer: timer}
 }
 
 // The command of the node got no notification in time.
@@ -254,7 +258,7 @@ func (m *Manager) expire(ctx context.Context, nodeID string, requestID string) {
 }
 
 // Table A.33: the transition gives the state of the effect of the node,
-// written and told; the first one after a command answers it.
+// written and told; the last one a command waits for answers it.
 func (m *Manager) receiveTransition(ctx context.Context, wire wireTransition) {
 	effect, found := m.nodes[wire.NodeID]
 	if !found {
@@ -277,6 +281,11 @@ func (m *Manager) receiveTransition(ctx context.Context, wire wireTransition) {
 	if !found {
 		return
 	}
+	waiting.remaining = waiting.remaining - 1
+	if waiting.remaining > 0 {
+		m.pending[wire.NodeID] = waiting
+		return
+	}
 	waiting.timer.Stop()
 	delete(m.pending, wire.NodeID)
 	answer := current.Renderer
@@ -294,6 +303,26 @@ func (m *Manager) nodeOf(rendererID string, effectType string) string {
 	nodeID := newID()
 	m.nodes[nodeID] = node{rendererID: rendererID, effectType: effectType}
 	return nodeID
+}
+
+// The command to the local renderer as it is; to the SE Presentation
+// Engine, in the messages of A.4.8.2. Gives how many notifications answer
+// it.
+func (m *Manager) sendCommand(ctx context.Context, current *renderer, nodeID string, action string,
+	properties []json.RawMessage) (int, error) {
+	switch current.path {
+	case pathLocal:
+		effect := m.nodes[nodeID]
+		sent := wireRendererCommand{NodeID: nodeID, EffectType: effect.effectType, Action: action, Properties: properties}
+		if err := m.sendToRenderer(ctx, current, sent); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	case pathRemote:
+		return m.sendToEngine(ctx, current, nodeID, action, properties)
+	default:
+		return 0, fmt.Errorf("renderer of unknown path %q", current.path)
+	}
 }
 
 func (m *Manager) sendToRenderer(ctx context.Context, current *renderer, message any) error {
@@ -414,7 +443,7 @@ func (r *renderer) setState(effectType string, state string) {
 // the transition does not change it, as the ones of attribution.
 func stateAfter(eventType string, transition string) (string, bool) {
 	switch eventType {
-	case "preparation":
+	case eventPreparation:
 		switch transition {
 		case "starts":
 			return statePreparing, true
@@ -424,7 +453,7 @@ func stateAfter(eventType string, transition string) (string, bool) {
 			return stateStopped, true
 		default:
 		}
-	case "presentation":
+	case eventPresentation:
 		switch transition {
 		case "starts", "resumes":
 			return statePlaying, true
