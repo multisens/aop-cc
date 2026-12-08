@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 )
 
 // A change of a registration of the sensory-effect class, from tv3ws.
@@ -14,6 +15,13 @@ type wireRegistry struct {
 	Handle     string `json:"handle"`
 	APIVersion string `json:"apiVersion"`
 	Connected  bool   `json:"connected"`
+}
+
+// A message of C.6.15.5 on the communication session of the manager, in
+// API version 100.0.
+type wireSession struct {
+	Event  string `json:"event"`
+	Reason string `json:"reason"`
 }
 
 // Table A.43.
@@ -141,10 +149,16 @@ func (m *Manager) receiveRegistry(ctx context.Context, payload []byte) {
 		connected := wire.Connected
 		m.syncRemote(ctx, wire.APIVersion, wire.Handle, &connected)
 	case "cancelled":
+		delete(m.blocked, remoteKey(wire.APIVersion, wire.Handle))
 		if current := m.remote(wire.APIVersion, wire.Handle); current != nil {
 			m.remove(ctx, current)
 		}
 	case "cleared":
+		for key := range m.blocked {
+			if strings.HasPrefix(key, remoteKey(wire.APIVersion, "")) {
+				delete(m.blocked, key)
+			}
+		}
 		for _, current := range m.renderers {
 			if current.apiVersion == wire.APIVersion {
 				m.remove(ctx, current)
@@ -155,10 +169,14 @@ func (m *Manager) receiveRegistry(ctx context.Context, payload []byte) {
 	}
 }
 
-// Reads the registration and adds, rewrites or removes its renderer.
-// connected nil is the boot, which takes it from the registration. A
-// renderer that connects is asked its capabilities (Table A.43).
+// Reads the registration and adds, rewrites or removes its renderer; a
+// registration whose device blocked the manager has none. connected nil
+// is the boot, which takes it from the registration. A renderer that
+// connects is asked its capabilities (Table A.43).
 func (m *Manager) syncRemote(ctx context.Context, apiVersion string, handle string, connected *bool) {
+	if m.blocked[remoteKey(apiVersion, handle)] {
+		return
+	}
 	device, found, err := m.store.RemoteDevice(ctx, apiVersion, handle)
 	if err != nil {
 		slog.Error("registration of C.6.15 not read", "handle", handle, "error", err)
@@ -205,8 +223,9 @@ func (m *Manager) requestCapabilities(ctx context.Context, current *renderer) {
 	}
 }
 
-// A message of the device: a notification of Table A.33 or a report of
-// Table A.44. Any other is logged and discarded.
+// A message of the device: a notification of Table A.33, a report of
+// Table A.44 or a message of C.6.15.5 on the session of the manager. Any
+// other is logged and discarded.
 func (m *Manager) receiveFromDevice(ctx context.Context, handle string, payload []byte) {
 	current := m.remoteByHandle(handle)
 	if current == nil {
@@ -216,6 +235,10 @@ func (m *Manager) receiveFromDevice(ctx context.Context, handle string, payload 
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &members); err != nil {
 		slog.Error("message of the device does not decode", "handle", handle, "error", err)
+		return
+	}
+	if _, found := members["event"]; found {
+		m.receiveSession(ctx, current, payload)
 		return
 	}
 	if _, found := members["transition"]; found {
@@ -232,6 +255,33 @@ func (m *Manager) receiveFromDevice(ctx context.Context, handle string, payload 
 		return
 	}
 	slog.Error("message of the device is neither of Table A.33 nor of Table A.44", "handle", handle)
+}
+
+// C.6.15.5: the device blocked the manager (blockedByDevice,
+// refusedByDevice), and the renderer leaves the registry while the
+// registration exists; the session refused, suspended or ended otherwise
+// gives error 200 to the commands waiting; the resumed session changes
+// nothing.
+func (m *Manager) receiveSession(ctx context.Context, current *renderer, payload []byte) {
+	var wire wireSession
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		slog.Error("session message does not decode", "handle", current.handle, "error", err)
+		return
+	}
+	switch wire.Event {
+	case "sessionEnded", "sessionRefused":
+		if wire.Reason == "blockedByDevice" || wire.Reason == "refusedByDevice" {
+			m.blocked[remoteKey(current.apiVersion, current.handle)] = true
+			m.remove(ctx, current)
+			return
+		}
+		m.failPending(ctx, current)
+	case "sessionSuspended":
+		m.failPending(ctx, current)
+	case "sessionResumed":
+	default:
+		slog.Error("session message of unknown event", "handle", current.handle, "event", wire.Event)
+	}
 }
 
 // Table A.44: location and preparationTime, in seconds (Table A.45), and the
@@ -410,4 +460,9 @@ func nodeActionOf(action string) (string, string, bool) {
 	default:
 		return "", "", false
 	}
+}
+
+// Key of a registration of C.6.15 in blocked.
+func remoteKey(apiVersion string, handle string) string {
+	return apiVersion + " " + handle
 }

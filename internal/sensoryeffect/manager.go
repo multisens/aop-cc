@@ -46,6 +46,9 @@ type Manager struct {
 	// stopped, and the command waiting for its notification.
 	nodes   map[string]node
 	pending map[string]command
+	// Registrations of C.6.15 whose device blocked the session of the
+	// manager (Table C.X4), by API version and handle.
+	blocked map[string]bool
 }
 
 // Capability is a capability of Table C.81.
@@ -148,6 +151,7 @@ func New(publisher Publisher, store Store, timeout time.Duration) *Manager {
 		renderers: map[string]*renderer{},
 		nodes:     map[string]node{},
 		pending:   map[string]command{},
+		blocked:   map[string]bool{},
 	}
 }
 
@@ -351,6 +355,21 @@ func (m *Manager) save(ctx context.Context, current *renderer, event string) {
 // 200, and its nodes are dropped.
 func (m *Manager) remove(ctx context.Context, current *renderer) {
 	delete(m.renderers, current.ID)
+	m.failPending(ctx, current)
+	for nodeID, effect := range m.nodes {
+		if effect.rendererID == current.ID {
+			delete(m.nodes, nodeID)
+		}
+	}
+	if err := m.store.SensoryEffectRendererRemove(ctx, current.ID); err != nil {
+		slog.Error("renderer not removed", "rendererId", current.ID, "error", err)
+		return
+	}
+	m.publishChange(ctx, "removed", current.ID)
+}
+
+// The commands of the renderer waiting for a notification get error 200.
+func (m *Manager) failPending(ctx context.Context, current *renderer) {
 	for nodeID, effect := range m.nodes {
 		if effect.rendererID != current.ID {
 			continue
@@ -360,13 +379,7 @@ func (m *Manager) remove(ctx context.Context, current *renderer) {
 			delete(m.pending, nodeID)
 			m.publishResult(ctx, current.ID, wireResult{RequestID: waiting.requestID, Error: notActuated})
 		}
-		delete(m.nodes, nodeID)
 	}
-	if err := m.store.SensoryEffectRendererRemove(ctx, current.ID); err != nil {
-		slog.Error("renderer not removed", "rendererId", current.ID, "error", err)
-		return
-	}
-	m.publishChange(ctx, "removed", current.ID)
 }
 
 func (m *Manager) publishChange(ctx context.Context, event string, rendererID string) {

@@ -193,6 +193,55 @@ func TestRemoteCommand(t *testing.T) {
 	}
 }
 
+// C.6.15.5 on the session of the manager (100.0): suspended or ended by
+// the device, the commands waiting get error 200 before their wait ends;
+// blocked, the renderer leaves the registry and comes back only with a new
+// registration.
+func TestRemoteSession(t *testing.T) {
+	publisher, store, manager := startWith(t, 10*waitLimit)
+	store.addDevice("100.0", handleB, "sensory-effect", "WindType")
+	manager.Receive(topics.RemoteEffectRegistry(), registry("registered", handleB, "100.0", true))
+	rendererID := waitChange(t, publisher, "added")
+
+	failsOn := func(requestID string, session string) {
+		t.Helper()
+		manager.Receive(commandTopic(rendererID), commandOf(requestID, "WindType", "start"))
+		waitFor(t, func() bool { return len(publisher.on(topics.RemoteEffectToDevice(handleB))) > 1 })
+		manager.Receive(fromDevice(handleB), []byte(session))
+		if result := waitResult(t, publisher, rendererID, requestID); result.Error != notActuated {
+			t.Fatalf("%s: %+v", session, result)
+		}
+	}
+	failsOn("q1", `{"event":"sessionSuspended"}`)
+	manager.Receive(fromDevice(handleB), []byte(`{"event":"sessionResumed"}`))
+	failsOn("q2", `{"event":"sessionEnded","reason":"closedByDevice"}`)
+	failsOn("q3", `{"event":"sessionRefused","reason":"sessionLimitReached"}`)
+	if _, found := store.renderers[rendererID]; !found {
+		t.Fatal("sem bloqueio, o renderizador continua no registro")
+	}
+
+	manager.Receive(fromDevice(handleB), []byte(`{"event":"sessionEnded","reason":"blockedByDevice"}`))
+	waitChange(t, publisher, "removed")
+	manager.Receive(topics.RemoteEffectRegistry(), registry("updated", handleB, "100.0", true))
+	added := func() int {
+		count := 0
+		for _, payload := range publisher.on(topics.EffectRenderers()) {
+			if strings.Contains(payload, `"added"`) {
+				count++
+			}
+		}
+		return count
+	}
+	time.Sleep(shortTimeout)
+	if added() != 1 {
+		t.Fatal("bloqueado, o renderizador nao volta com o aviso de registro")
+	}
+
+	manager.Receive(topics.RemoteEffectRegistry(), registry("cancelled", handleB, "100.0", false))
+	manager.Receive(topics.RemoteEffectRegistry(), registry("registered", handleB, "100.0", true))
+	waitFor(t, func() bool { return added() == 2 })
+}
+
 // prepare is the start of the preparation, and the type of Table A.42 is
 // named as in that table; without a running application, appId is left
 // out.
@@ -373,9 +422,14 @@ func TestStateAfter(t *testing.T) {
 }
 
 func start(t *testing.T) (*fakePublisher, *fakeStore, *Manager) {
+	return startWith(t, shortTimeout)
+}
+
+// start with the wait of a command.
+func startWith(t *testing.T, timeout time.Duration) (*fakePublisher, *fakeStore, *Manager) {
 	publisher := &fakePublisher{}
 	store := newStore()
-	manager := New(publisher, store, shortTimeout)
+	manager := New(publisher, store, timeout)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go manager.Run(ctx)
