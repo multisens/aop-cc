@@ -28,6 +28,9 @@ type Config struct {
 	CachePort  int
 	CacheQuota int64
 	CacheTotal int64
+	// NCLPlayerURL is the page of the Player of the NCL engine, as the
+	// browser reaches it: the graphics layer of an NCL application.
+	NCLPlayerURL *url.URL
 	// Capabilities are the configured platform capabilities and
 	// attributes (ABNT NBR 25608, 7.7), by attribute name, as
 	// platform:capabilities keeps them.
@@ -57,8 +60,8 @@ var logLevels = map[string]slog.Level{
 
 // Load reads MQTT_HOST, REDIS_HOST, SIGNALING_BASE_URL, OBJECT_PROXY_PORT,
 // OBJECT_PROXY_PUBLIC_PORT, APPS_DOMAIN, CACHE_PORT, CACHE_QUOTA_BYTES,
-// CACHE_TOTAL_BYTES, LOG_LEVEL and the variables of the platform
-// capabilities (capabilities.go).
+// CACHE_TOTAL_BYTES, NCL_PLAYER_URL, LOG_LEVEL and the variables of the
+// platform capabilities (capabilities.go).
 func Load() (Config, error) {
 	mqttURL, err := mqttURL(os.Getenv("MQTT_HOST"))
 	if err != nil {
@@ -96,6 +99,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	nclPlayer, err := baseURL("NCL_PLAYER_URL", os.Getenv("NCL_PLAYER_URL"))
+	if err != nil {
+		return Config{}, err
+	}
 	capabilities, err := loadCapabilities(os.Getenv)
 	if err != nil {
 		return Config{}, err
@@ -114,6 +121,7 @@ func Load() (Config, error) {
 		CachePort:        cachePort,
 		CacheQuota:       cacheQuota,
 		CacheTotal:       cacheTotal,
+		NCLPlayerURL:     nclPlayer,
 		Capabilities:     capabilities,
 		LogLevel:         level,
 	}, nil

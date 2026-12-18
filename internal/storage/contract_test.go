@@ -37,7 +37,8 @@ func TestContractFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := App{ServiceContextID: "urn:tv30:service:1", AppID: "urn:tv30:app:1", Origin: origins[1]}
+	app := App{ServiceContextID: "urn:tv30:service:1", AppID: "urn:tv30:app:1", Origin: origins[1],
+		AppType: "TV30-Ginga-NCL", EntryPointURL: origins[1] + "/main.ncl"}
 	if err := store.CurrentApp(ctx, app); err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +46,17 @@ func TestContractFunctions(t *testing.T) {
 	if err != nil || !found || running != app {
 		t.Fatalf("running application read back: %+v %v %v", running, found, err)
 	}
-	err = store.CurrentApp(ctx, App{ServiceContextID: "urn:tv30:service:1", AppID: "", Origin: origins[1]})
+	empty := app
+	empty.AppID = ""
+	err = store.CurrentApp(ctx, empty)
 	if err == nil || !strings.Contains(err.Error(), "TV30SCHEMA") {
 		t.Fatalf("empty appId accepted: %v", err)
+	}
+	other := app
+	other.AppType = "TV30-Other"
+	err = store.CurrentApp(ctx, other)
+	if err == nil || !strings.Contains(err.Error(), "TV30SCHEMA") {
+		t.Fatalf("appType out of Table 10 accepted: %v", err)
 	}
 	if err := store.ClearCurrentApp(ctx); err != nil {
 		t.Fatal(err)

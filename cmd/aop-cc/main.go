@@ -104,7 +104,7 @@ func main() {
 	for _, filter := range catalog.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: catalogCalculator.Receive})
 	}
-	lifecycleManager := lifecycle.New(client, store, cacheClient, origins, time.Now)
+	lifecycleManager := lifecycle.New(client, store, cacheClient, origins, settings.NCLPlayerURL, time.Now)
 	for _, filter := range lifecycle.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: lifecycleManager.Receive})
 	}

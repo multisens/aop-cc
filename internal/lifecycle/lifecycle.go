@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -44,6 +45,7 @@ type Manager struct {
 	store      Store
 	completion Completion
 	origins    proxy.Origins
+	nclPlayer  *url.URL
 	now        func() time.Time
 	mu         sync.Mutex
 	// globalServiceId of each serviceId, by the SLT of each RF channel.
@@ -74,12 +76,16 @@ type Entry struct {
 	ValidUntil         *time.Time `json:"validUntil"`
 }
 
-// Application is the broadcaster application of the graphics layer.
+// Application is the broadcaster application of the graphics layer: URL is
+// the page the layer loads, EntryPointURL the entry point of the
+// application on its origin.
 type Application struct {
 	ServiceContextID string `json:"serviceContextId"`
 	AppID            string `json:"appId"`
 	Origin           string `json:"origin"`
 	URL              string `json:"url"`
+	AppType          string `json:"-"`
+	EntryPointURL    string `json:"-"`
 }
 
 // What was last published on the retained topics.
@@ -134,14 +140,16 @@ type presentList struct {
 // anyway.
 const idleWait = time.Hour
 
-// New gives a Manager without anything received.
+// New gives a Manager without anything received; nclPlayer is the page of
+// the Player of the NCL engine.
 func New(publisher Publisher, store Store, completion Completion, origins proxy.Origins,
-	now func() time.Time) *Manager {
+	nclPlayer *url.URL, now func() time.Time) *Manager {
 	return &Manager{
 		publisher:  publisher,
 		store:      store,
 		completion: completion,
 		origins:    origins,
+		nclPlayer:  nclPlayer,
 		now:        now,
 		contexts:   map[int]map[int]string{},
 		balds:      map[int][]Entry{},

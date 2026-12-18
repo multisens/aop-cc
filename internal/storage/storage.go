@@ -22,6 +22,8 @@ type App struct {
 	ServiceContextID string
 	AppID            string
 	Origin           string
+	AppType          string
+	EntryPointURL    string
 }
 
 // AppFile is a file of an Application Context ID in the S-TSID, as
@@ -150,7 +152,9 @@ func (s *Store) CurrentApp(ctx context.Context, app App) error {
 	return s.fcall(ctx, "tv30_current_app",
 		"serviceContextId", app.ServiceContextID,
 		"appId", app.AppID,
-		"origin", app.Origin)
+		"origin", app.Origin,
+		"appType", app.AppType,
+		"entryPointUrl", app.EntryPointURL)
 }
 
 // ClearCurrentApp deletes session:current-app.
@@ -168,7 +172,13 @@ func (s *Store) CurrentAppRead(ctx context.Context) (App, bool, error) {
 	if len(fields) == 0 {
 		return App{}, false, nil
 	}
-	app := App{ServiceContextID: fields["serviceContextId"], AppID: fields["appId"], Origin: fields["origin"]}
+	app := App{
+		ServiceContextID: fields["serviceContextId"],
+		AppID:            fields["appId"],
+		Origin:           fields["origin"],
+		AppType:          fields["appType"],
+		EntryPointURL:    fields["entryPointUrl"],
+	}
 	return app, true, nil
 }
 

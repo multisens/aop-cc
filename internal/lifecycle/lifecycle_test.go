@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,8 @@ const (
 )
 
 var testOrigins = proxy.Origins{AppsDomain: "apps.localhost", PublicPort: 8081}
+
+var testPlayer = &url.URL{Scheme: "http", Host: "localhost:8083", Path: "/"}
 
 var completion = &fakeCompletion{complete: map[string]bool{}}
 
@@ -93,7 +96,7 @@ func newTuned(t *testing.T, clock *time.Time) (*Manager, *fakePublisher, *fakeSt
 	t.Helper()
 	publisher := &fakePublisher{}
 	store := &fakeStore{origins: map[string]string{}}
-	manager := New(publisher, store, completion, testOrigins, func() time.Time { return *clock })
+	manager := New(publisher, store, completion, testOrigins, testPlayer, func() time.Time { return *clock })
 	slt := fmt.Sprintf(`{"Service":[{"serviceId":%d,"globalServiceId":"%s"}]}`, serviceID, scid)
 	manager.Receive(topics.LLS(bsid, topics.SLT), []byte(slt))
 	tuning := fmt.Sprintf(`{"serviceId":%d,"rfChannelId":%d,"tunedAt":"%s"}`, serviceID, bsid, t0.Format(time.RFC3339))
@@ -173,11 +176,47 @@ func TestAutostartLaunchesAndRegistersTheOrigin(t *testing.T) {
 	if store.origins[testOrigins.BroadbandOrigin(contextA)] != scid {
 		t.Fatalf("origins %v", store.origins)
 	}
-	if store.current == nil || store.current.AppID != appA {
+	want := storage.App{ServiceContextID: scid, AppID: appA, Origin: testOrigins.BroadbandOrigin(contextA),
+		AppType: "TV30-Ginga-HTML5", EntryPointURL: urlOf(appA)}
+	if store.current == nil || *store.current != want {
 		t.Fatalf("current app %v", store.current)
 	}
 	if got := publisher.states(); len(got) != 1 || got[0] != appA+" started" {
 		t.Fatalf("states %v", got)
+	}
+}
+
+func TestNclApplicationOpensThePlayerOfItsService(t *testing.T) {
+	clock := t0
+	manager, publisher, store := newTuned(t, &clock)
+	entry := fmt.Sprintf(`{"appId":"%s","appContextId":"%s","appType":"TV30-Ginga-NCL","appName":"A",`+
+		`"bcastEntryPackageUrl":"app.pkg","bcastEntryPointUrl":"app.pkg/main.ncl"}`, appA, contextA)
+	receiveBald(manager, entry)
+	event := `{"contentLocation":"app.pkg/main.ncl"}`
+	manager.Receive(topics.Object(serviceID, topics.ObjectAvailable), []byte(event))
+	manager.step()
+	if want := "http://localhost:8083/?service_id=" + url.QueryEscape(scid); publisher.graphics() != want {
+		t.Fatalf("graphics %q, want %q", publisher.graphics(), want)
+	}
+	origin := testOrigins.ContextOrigin(contextA)
+	want := storage.App{ServiceContextID: scid, AppID: appA, Origin: origin, AppType: "TV30-Ginga-NCL",
+		EntryPointURL: origin + "/app.pkg/main.ncl"}
+	if store.current == nil || *store.current != want {
+		t.Fatalf("current app %v", store.current)
+	}
+	if store.origins[origin] != scid {
+		t.Fatalf("origins %v", store.origins)
+	}
+}
+
+func TestEntryOfAnotherTypeIsNotSignaled(t *testing.T) {
+	clock := t0
+	manager, publisher, _ := newTuned(t, &clock)
+	entry := strings.Replace(broadband(appA, ""), "TV30-Ginga-HTML5", "TV30-Other", 1)
+	receiveBald(manager, entry)
+	manager.step()
+	if publisher.graphics() != "none" {
+		t.Fatalf("graphics %q", publisher.graphics())
 	}
 }
 
@@ -352,7 +391,7 @@ func TestPresentApplications(t *testing.T) {
 func TestRunClearsWhatAPreviousRunLeft(t *testing.T) {
 	publisher := &fakePublisher{}
 	store := &fakeStore{origins: map[string]string{"http://old": scid}, current: &storage.App{AppID: appA}}
-	manager := New(publisher, store, completion, testOrigins, time.Now)
+	manager := New(publisher, store, completion, testOrigins, testPlayer, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	manager.Run(ctx)

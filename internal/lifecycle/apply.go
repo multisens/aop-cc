@@ -28,7 +28,15 @@ const (
 	stateEnded   = "ended"
 )
 
-const html5AppType = "TV30-Ginga-HTML5"
+// @appType values (ABNT NBR 25608, 10.1.2, Table 10).
+const (
+	html5AppType = "TV30-Ginga-HTML5"
+	nclAppType   = "TV30-Ginga-NCL"
+)
+
+// The query parameter of the Player of the NCL engine that names the
+// service of the application.
+const playerServiceParameter = "service_id"
 
 // While a STORED_AUTOSTART waits, the cache is asked again at this period.
 const storedRecheck = time.Second
@@ -53,16 +61,17 @@ func (m *Manager) apply(ctx context.Context) time.Time {
 	return next
 }
 
-// The HTML5 entries of the BALD of the tuned service inside their validity
-// window, by appId, in the order of the BALD. Outside the window an entry
-// counts as not signaled.
+// The HTML5 and NCL entries of the BALD of the tuned service inside their
+// validity window, by appId, in the order of the BALD. Outside the window an
+// entry counts as not signaled.
 func (m *Manager) signaled(now time.Time) []Entry {
 	if m.tuned == nil {
 		return nil
 	}
 	entries := []Entry{}
 	for _, entry := range m.balds[*m.tuned] {
-		if entry.AppType != html5AppType || !entry.inWindow(now) {
+		knownType := entry.AppType == html5AppType || entry.AppType == nclAppType
+		if !knownType || !entry.inWindow(now) {
 			continue
 		}
 		entries = append(entries, entry)
@@ -159,14 +168,15 @@ func (m *Manager) launchPending(ctx context.Context) {
 // the broadcast one opens on the origin of the Application Context ID and
 // awaits its entry point (the contentLocation of its object event).
 func (m *Manager) launchOf(entry Entry, serviceContextID string) (Application, string, bool) {
-	app := Application{ServiceContextID: serviceContextID, AppID: entry.AppID}
+	app := Application{ServiceContextID: serviceContextID, AppID: entry.AppID, AppType: entry.AppType}
 	if entry.BbandEntryPointURL != "" {
 		parsed, err := url.Parse(entry.BbandEntryPointURL)
 		if err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
 			app.Origin = m.origins.BroadbandOrigin(entry.AppContextID)
 			launched := url.URL{Path: parsed.Path, RawPath: parsed.RawPath, RawQuery: parsed.RawQuery,
 				Fragment: parsed.Fragment}
-			app.URL = app.Origin + launched.String()
+			app.EntryPointURL = app.Origin + launched.String()
+			app.URL = m.graphicsURL(app)
 			return app, "", true
 		}
 		slog.Error("bbandEntryPointUrl is not an absolute HTTP URL", "appId", entry.AppID,
@@ -174,10 +184,25 @@ func (m *Manager) launchOf(entry Entry, serviceContextID string) (Application, s
 	}
 	if entry.BcastEntryPointURL != "" {
 		app.Origin = m.origins.ContextOrigin(entry.AppContextID)
-		app.URL = app.Origin + "/" + entry.BcastEntryPointURL
+		app.EntryPointURL = app.Origin + "/" + entry.BcastEntryPointURL
+		app.URL = m.graphicsURL(app)
 		return app, entry.BcastEntryPointURL, true
 	}
 	return Application{}, "", false
+}
+
+// The page of the graphics layer: the entry point of an HTML5 application;
+// for an NCL application, the Player of the NCL engine with the service of
+// the application.
+func (m *Manager) graphicsURL(app Application) string {
+	if app.AppType != nclAppType {
+		return app.EntryPointURL
+	}
+	player := *m.nclPlayer
+	query := player.Query()
+	query.Set(playerServiceParameter, app.ServiceContextID)
+	player.RawQuery = query.Encode()
+	return player.String()
 }
 
 // The application that leaves ends before the one that enters starts; the
@@ -189,7 +214,13 @@ func (m *Manager) start(ctx context.Context, app Application) {
 	if err := m.store.OriginRegister(ctx, app.Origin, app.ServiceContextID); err != nil {
 		slog.Error("origin not registered as associated", "origin", app.Origin, "error", err)
 	}
-	record := storage.App{ServiceContextID: app.ServiceContextID, AppID: app.AppID, Origin: app.Origin}
+	record := storage.App{
+		ServiceContextID: app.ServiceContextID,
+		AppID:            app.AppID,
+		Origin:           app.Origin,
+		AppType:          app.AppType,
+		EntryPointURL:    app.EntryPointURL,
+	}
 	if err := m.store.CurrentApp(ctx, record); err != nil {
 		slog.Error("session:current-app not written", "appId", app.AppID, "error", err)
 	}
