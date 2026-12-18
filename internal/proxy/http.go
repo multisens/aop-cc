@@ -57,7 +57,7 @@ var notForwarded = append(slices.Clone(hopByHop), "Accept-Encoding")
 const broadcastMethods = "GET, HEAD"
 
 // Handler serves, under both application origins, the bridge at its path
-// (GET and HEAD); under a broadband origin, any method, passed on to the
+// and the Player of the NCL engine under NCLPlayerPath (GET and HEAD); under a broadband origin, any method, passed on to the
 // server of the broadband application; under a context origin, the
 // application family (GET and HEAD) and the CORS preflight (OPTIONS);
 // otherwise /svc/{serviceId}/{path}, the service family (GET and HEAD), and
@@ -74,6 +74,8 @@ func (p *Proxy) Handler() http.Handler {
 		switch {
 		case r.URL.Path == bridgePath && isRead:
 			serveBridge(w, r)
+		case strings.HasPrefix(r.URL.Path, NCLPlayerPath) && isRead:
+			p.serveNCLPlayer(w, r)
 		case strings.HasPrefix(label, broadbandLabelPrefix):
 			p.serveBroadband(w, r, label)
 		case r.Method == http.MethodOptions:
@@ -318,17 +320,17 @@ func (p *Proxy) passTemplate(w http.ResponseWriter, r *http.Request, served caro
 // The broadband path, without the count of the passes and with the headers
 // of the origin.
 func (p *Proxy) passBroadband(w http.ResponseWriter, r *http.Request, url string) {
-	fetched, fetchedOK := p.fetchBroadband(w, r, url)
+	fetched, fetchedOK := p.forward(w, r, url)
 	if !fetchedOK {
 		return
 	}
 	passOn(w, r, fetched, fetched.Body)
 }
 
-// The response of a broadband server to the request passed on (method,
-// headers and body; HEAD as GET, so that the length counts the bridge), any
-// status, a redirect included; false, with 502 answered, when there is none.
-func (p *Proxy) fetchBroadband(w http.ResponseWriter, r *http.Request, url string) (origin.Response, bool) {
+// The response of a server to the request passed on (method, headers and
+// body; HEAD as GET, so that the length counts the bridge), any status, a
+// redirect included; false, with 502 answered, when there is none.
+func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, url string) (origin.Response, bool) {
 	method := r.Method
 	if method == http.MethodHead {
 		method = http.MethodGet
@@ -345,7 +347,7 @@ func (p *Proxy) fetchBroadband(w http.ResponseWriter, r *http.Request, url strin
 	}
 	fetched, err := p.origin.Forward(r.Context(), method, url, header, body)
 	if err != nil {
-		slog.Error("broadband object not served", "url", url, "error", err)
+		slog.Error("object passed on not served", "url", url, "error", err)
 		http.Error(w, "origin failed", http.StatusBadGateway)
 		return origin.Response{}, false
 	}

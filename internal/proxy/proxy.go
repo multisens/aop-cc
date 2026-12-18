@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -50,6 +51,7 @@ type Proxy struct {
 	events      EventPublisher
 	origins     Origins
 	cache       CacheReader
+	nclPlayer   *url.URL
 	mu          sync.RWMutex
 	descriptors map[int]emission.Descriptor
 	stsids      map[int][]byte
@@ -84,15 +86,17 @@ type wireTuning struct {
 	TunedAt     *string `json:"tunedAt"`
 }
 
-// New gives a Proxy without anything received.
+// New gives a Proxy without anything received; nclPlayer is the server of
+// the Player of the NCL engine.
 func New(client *origin.Client, now func() time.Time, events EventPublisher, origins Origins,
-	cache CacheReader) *Proxy {
+	cache CacheReader, nclPlayer *url.URL) *Proxy {
 	proxy := &Proxy{
 		origin:      client,
 		now:         now,
 		events:      events,
 		origins:     origins,
 		cache:       cache,
+		nclPlayer:   nclPlayer,
 		descriptors: map[int]emission.Descriptor{},
 		stsids:      map[int][]byte{},
 		carousels:   map[int]carousel.Carousel{},

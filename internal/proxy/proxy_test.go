@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,7 +192,8 @@ func setup(t *testing.T) *fixture {
 	f := &fixture{origin: side, events: &fakeEvents{}, url: server.URL, instant: epoch.Add(7500 * time.Millisecond)}
 	origins := Origins{AppsDomain: appsDomain, PublicPort: publicPort}
 	f.cache = &fakeCache{files: map[string]storage.CachedFile{}}
-	f.proxy = New(origin.New(), func() time.Time { return f.instant }, f.events, origins, f.cache)
+	player := &url.URL{Scheme: "http", Host: strings.TrimPrefix(server.URL, "http://"), Path: "/web/"}
+	f.proxy = New(origin.New(), func() time.Time { return f.instant }, f.events, origins, f.cache, player)
 	return f
 }
 
@@ -647,6 +649,24 @@ func TestApplicationOriginsServeTheBridgeAndCarryItInHtml(t *testing.T) {
 	f.cache.files[contextA+" guardado.html"] = stored
 	if cached := f.getApp(contextA, "/guardado.html"); cached.Body.String() != "<p>c</p>"+bridgeElement {
 		t.Fatalf("cached HTML: %q", cached.Body.String())
+	}
+}
+
+func TestApplicationOriginsServeTheNclPlayerWithTheBridge(t *testing.T) {
+	f := setup(t)
+	broadbandHost := fmt.Sprintf("%s.%s:%d", BroadbandLabel(contextA), appsDomain, publicPort)
+	for _, page := range []*httptest.ResponseRecorder{
+		f.getApp(contextA, NCLPlayerPath+"index.html?lang=pt"),
+		f.request(http.MethodGet, broadbandHost, NCLPlayerPath+"index.html?lang=pt"),
+	} {
+		want := "<html><HEAD><title>lang=pt</title>" + bridgeElement + "</HEAD><body></body></html>"
+		if page.Code != http.StatusOK || page.Body.String() != want || page.Header().Get("ETag") != "" ||
+			page.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("Player page: %d %q %q", page.Code, page.Body.String(), page.Header().Get("Cache-Control"))
+		}
+	}
+	if script := f.getApp(contextA, NCLPlayerPath+"style.css"); script.Body.String() != "content of /web/style.css" {
+		t.Fatalf("Player file: %d %q", script.Code, script.Body.String())
 	}
 }
 

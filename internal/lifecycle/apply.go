@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/multisens/aop-cc/internal/proxy"
 	"github.com/multisens/aop-cc/internal/storage"
 	"github.com/multisens/aop-cc/internal/topics"
 )
@@ -192,17 +193,15 @@ func (m *Manager) launchOf(entry Entry, serviceContextID string) (Application, s
 }
 
 // The page of the graphics layer: the entry point of an HTML5 application;
-// for an NCL application, the Player of the NCL engine with the service of
-// the application.
+// for an NCL application, the Player of the NCL engine on the origin of the
+// application, with its service.
 func (m *Manager) graphicsURL(app Application) string {
 	if app.AppType != nclAppType {
 		return app.EntryPointURL
 	}
-	player := *m.nclPlayer
-	query := player.Query()
+	query := url.Values{}
 	query.Set(playerServiceParameter, app.ServiceContextID)
-	player.RawQuery = query.Encode()
-	return player.String()
+	return app.Origin + proxy.NCLPlayerPath + "?" + query.Encode()
 }
 
 // The application that leaves ends before the one that enters starts; the

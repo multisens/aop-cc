@@ -28,8 +28,8 @@ type Config struct {
 	CachePort  int
 	CacheQuota int64
 	CacheTotal int64
-	// NCLPlayerURL is the page of the Player of the NCL engine, as the
-	// browser reaches it: the graphics layer of an NCL application.
+	// NCLPlayerURL is the server of the Player of the NCL engine, which the
+	// object proxy serves under every application origin.
 	NCLPlayerURL *url.URL
 	// Capabilities are the configured platform capabilities and
 	// attributes (ABNT NBR 25608, 7.7), by attribute name, as

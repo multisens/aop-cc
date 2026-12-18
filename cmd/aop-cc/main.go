@@ -68,7 +68,7 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("application context cache started", "port", settings.CachePort)
-	objectProxy := proxy.New(origin.New(), time.Now, client, origins, cacheClient)
+	objectProxy := proxy.New(origin.New(), time.Now, client, origins, cacheClient, settings.NCLPlayerURL)
 	mediaStreams := dashstreams.New(client, origins)
 	objectProxy.HandleService(dashstreams.RoutePattern, mediaStreams)
 	for _, filter := range dashstreams.Filters() {
@@ -104,7 +104,7 @@ func main() {
 	for _, filter := range catalog.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: catalogCalculator.Receive})
 	}
-	lifecycleManager := lifecycle.New(client, store, cacheClient, origins, settings.NCLPlayerURL, time.Now)
+	lifecycleManager := lifecycle.New(client, store, cacheClient, origins, time.Now)
 	for _, filter := range lifecycle.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: lifecycleManager.Receive})
 	}

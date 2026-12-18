@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net/url"
 	"sync"
 	"time"
 
@@ -45,7 +44,6 @@ type Manager struct {
 	store      Store
 	completion Completion
 	origins    proxy.Origins
-	nclPlayer  *url.URL
 	now        func() time.Time
 	mu         sync.Mutex
 	// globalServiceId of each serviceId, by the SLT of each RF channel.
@@ -140,16 +138,14 @@ type presentList struct {
 // anyway.
 const idleWait = time.Hour
 
-// New gives a Manager without anything received; nclPlayer is the page of
-// the Player of the NCL engine.
+// New gives a Manager without anything received.
 func New(publisher Publisher, store Store, completion Completion, origins proxy.Origins,
-	nclPlayer *url.URL, now func() time.Time) *Manager {
+	now func() time.Time) *Manager {
 	return &Manager{
 		publisher:  publisher,
 		store:      store,
 		completion: completion,
 		origins:    origins,
-		nclPlayer:  nclPlayer,
 		now:        now,
 		contexts:   map[int]map[int]string{},
 		balds:      map[int][]Entry{},

@@ -14,8 +14,13 @@ const (
 	bridgePath        = "/.tv30/bridge.js"
 	bridgeElement     = `<script src="` + bridgePath + `"></script>`
 	bridgeContentType = "text/javascript; charset=utf-8"
+	noCache           = "no-cache"
 	htmlType          = "text/html"
 )
+
+// NCLPlayerPath is where every application origin serves the Player of the
+// NCL engine.
+const NCLPlayerPath = "/.tv30/ncl-player/"
 
 // The bridge of the platform: the keys and the media events sent by the
 // platform, dispatched on the document of the application.
@@ -27,7 +32,7 @@ var bridgeScript []byte
 func serveBridge(w http.ResponseWriter, r *http.Request) {
 	header := w.Header()
 	header.Set("Content-Type", bridgeContentType)
-	header.Set("Cache-Control", "no-cache")
+	header.Set("Cache-Control", noCache)
 	header.Set("Content-Length", strconv.Itoa(len(bridgeScript)))
 	writeBody(w, r, http.StatusOK, bridgeScript)
 }

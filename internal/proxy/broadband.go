@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // The broadband entry points of the BALD (ABNT NBR 25608, 10.1.2, Table 10).
@@ -67,7 +68,7 @@ func (p *Proxy) serveBroadband(w http.ResponseWriter, r *http.Request, label str
 		http.Error(w, "unknown application origin", http.StatusNotFound)
 		return
 	}
-	fetched, fetchedOK := p.fetchBroadband(w, r, server+r.URL.RequestURI())
+	fetched, fetchedOK := p.forward(w, r, server+r.URL.RequestURI())
 	if !fetchedOK {
 		return
 	}
@@ -78,6 +79,28 @@ func (p *Proxy) serveBroadband(w http.ResponseWriter, r *http.Request, label str
 	if len(body) != len(fetched.Body) {
 		fetched.Header.Del("ETag")
 	}
+	passOn(w, r, fetched, body)
+}
+
+// The Player of the NCL engine, the page of the graphics layer of an NCL
+// application: passed on from the server of the Player, with the bridge in
+// its HTML document, and revalidated at each use.
+func (p *Proxy) serveNCLPlayer(w http.ResponseWriter, r *http.Request) {
+	target := *p.nclPlayer
+	target.Path += strings.TrimPrefix(r.URL.Path, NCLPlayerPath)
+	target.RawQuery = r.URL.RawQuery
+	fetched, fetchedOK := p.forward(w, r, target.String())
+	if !fetchedOK {
+		return
+	}
+	body := fetched.Body
+	if fetched.Status == http.StatusOK {
+		body = withBridge(fetched.ContentType, body)
+	}
+	if len(body) != len(fetched.Body) {
+		fetched.Header.Del("ETag")
+	}
+	fetched.Header.Set("Cache-Control", noCache)
 	passOn(w, r, fetched, body)
 }
 

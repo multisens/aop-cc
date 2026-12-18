@@ -45,8 +45,6 @@ const (
 
 var testOrigins = proxy.Origins{AppsDomain: "apps.localhost", PublicPort: 8081}
 
-var testPlayer = &url.URL{Scheme: "http", Host: "localhost:8083", Path: "/"}
-
 var completion = &fakeCompletion{complete: map[string]bool{}}
 
 var t0 = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
@@ -96,7 +94,7 @@ func newTuned(t *testing.T, clock *time.Time) (*Manager, *fakePublisher, *fakeSt
 	t.Helper()
 	publisher := &fakePublisher{}
 	store := &fakeStore{origins: map[string]string{}}
-	manager := New(publisher, store, completion, testOrigins, testPlayer, func() time.Time { return *clock })
+	manager := New(publisher, store, completion, testOrigins, func() time.Time { return *clock })
 	slt := fmt.Sprintf(`{"Service":[{"serviceId":%d,"globalServiceId":"%s"}]}`, serviceID, scid)
 	manager.Receive(topics.LLS(bsid, topics.SLT), []byte(slt))
 	tuning := fmt.Sprintf(`{"serviceId":%d,"rfChannelId":%d,"tunedAt":"%s"}`, serviceID, bsid, t0.Format(time.RFC3339))
@@ -195,10 +193,10 @@ func TestNclApplicationOpensThePlayerOfItsService(t *testing.T) {
 	event := `{"contentLocation":"app.pkg/main.ncl"}`
 	manager.Receive(topics.Object(serviceID, topics.ObjectAvailable), []byte(event))
 	manager.step()
-	if want := "http://localhost:8083/?service_id=" + url.QueryEscape(scid); publisher.graphics() != want {
+	origin := testOrigins.ContextOrigin(contextA)
+	if want := origin + "/.tv30/ncl-player/?service_id=" + url.QueryEscape(scid); publisher.graphics() != want {
 		t.Fatalf("graphics %q, want %q", publisher.graphics(), want)
 	}
-	origin := testOrigins.ContextOrigin(contextA)
 	want := storage.App{ServiceContextID: scid, AppID: appA, Origin: origin, AppType: "TV30-Ginga-NCL",
 		EntryPointURL: origin + "/app.pkg/main.ncl"}
 	if store.current == nil || *store.current != want {
@@ -391,7 +389,7 @@ func TestPresentApplications(t *testing.T) {
 func TestRunClearsWhatAPreviousRunLeft(t *testing.T) {
 	publisher := &fakePublisher{}
 	store := &fakeStore{origins: map[string]string{"http://old": scid}, current: &storage.App{AppID: appA}}
-	manager := New(publisher, store, completion, testOrigins, testPlayer, time.Now)
+	manager := New(publisher, store, completion, testOrigins, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	manager.Run(ctx)
