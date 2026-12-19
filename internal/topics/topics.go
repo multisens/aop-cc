@@ -43,6 +43,7 @@ const (
 	docLevel          = "doc"
 	docNodesLeaf      = "nodes"
 	docDevicesLevel   = "devices"
+	docEffectsLeaf    = "effects"
 	actionLeaf        = "actionNotification"
 	valueLeaf         = "value"
 	reportLeaf        = "eventNotification"
@@ -417,6 +418,13 @@ func DocNodesFilter() string {
 	return "aop/+/+/" + docLevel + "/" + docNodesLeaf
 }
 
+// DocEffectsFilter is the subscription filter of the instructions for the
+// <effect> elements of every NCL application, published by the Ginga-NCL
+// engine (A.4.8.1).
+func DocEffectsFilter() string {
+	return "aop/+/+/" + docLevel + "/" + docEffectsLeaf
+}
+
 // DocActionFilters are the subscription filters of the actions on the
 // media nodes of every NCL application, at each depth the engine hears.
 func DocActionFilters() []string {
@@ -442,6 +450,12 @@ func ParseDoc(topic string) (DocTopic, bool) {
 // IsDocNodes tells the node inventory from the other levels.
 func (t DocTopic) IsDocNodes() bool {
 	return len(t.Levels) == 1 && t.Levels[0] == docNodesLeaf
+}
+
+// IsEffects tells the instructions for the <effect> elements from the
+// other levels.
+func (t DocTopic) IsEffects() bool {
+	return len(t.Levels) == 1 && t.Levels[0] == docEffectsLeaf
 }
 
 // IsAction tells an action on a node from the other levels.

@@ -53,13 +53,13 @@ func (m *Manager) receiveLocalRegistration(ctx context.Context, driverID string,
 }
 
 // A notification of Table A.33 of a local renderer.
-func (m *Manager) receiveLocalEvent(ctx context.Context, payload []byte) {
+func (m *Manager) receiveLocalEvent(ctx context.Context, driverID string, payload []byte) {
 	var wire wireTransition
 	if err := json.Unmarshal(payload, &wire); err != nil {
 		slog.Error("notification of the local renderer does not decode", "error", err)
 		return
 	}
-	m.receiveTransition(ctx, wire)
+	m.receiveTransition(ctx, m.local(driverID), wire)
 }
 
 func (m *Manager) local(driverID string) *renderer {

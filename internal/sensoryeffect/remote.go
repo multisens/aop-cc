@@ -247,7 +247,7 @@ func (m *Manager) receiveFromDevice(ctx context.Context, handle string, payload 
 			slog.Error("transition does not decode", "handle", handle, "error", err)
 			return
 		}
-		m.receiveTransition(ctx, wire)
+		m.receiveTransition(ctx, current, wire)
 		return
 	}
 	if _, found := members["capabilities"]; found {

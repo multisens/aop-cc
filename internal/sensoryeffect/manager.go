@@ -1,9 +1,11 @@
 // Package sensoryeffect is aop-sensory-effect-manager (ABNT NBR 25608, 7.8,
 // 9.3 and A.4.8): the registry of sensory effect renderers, kept in
 // sensory-effect-renderer:{rendererId}, and the control of each renderer
-// for C.6.16.3. A remote renderer is an SE Presentation Engine registered
-// through C.6.15 and reached through the relay of tv3ws; a local one is a
-// driver that registers itself and takes the commands on its own topics.
+// for C.6.16.3 and for the <effect> elements of NCL applications (A.3.19),
+// which the Ginga-NCL engine publishes. A remote renderer is an SE
+// Presentation Engine registered through C.6.15 and reached through the
+// relay of tv3ws; a local one is a driver that registers itself and takes
+// the commands on its own topics.
 package sensoryeffect
 
 import (
@@ -49,6 +51,8 @@ type Manager struct {
 	// Registrations of C.6.15 whose device blocked the session of the
 	// manager (Table C.X4), by API version and handle.
 	blocked map[string]bool
+	// The <effect> elements of the running NCL application, by nodeId.
+	effects map[string]*nclEffect
 }
 
 // Capability is a capability of Table C.81.
@@ -152,6 +156,7 @@ func New(publisher Publisher, store Store, timeout time.Duration) *Manager {
 		nodes:     map[string]node{},
 		pending:   map[string]command{},
 		blocked:   map[string]bool{},
+		effects:   map[string]*nclEffect{},
 	}
 }
 
@@ -164,6 +169,7 @@ func Filters() []string {
 		topics.EffectCommandFilter(),
 		topics.LocalEffectRegistrationFilter(),
 		topics.LocalEffectEventsFilter(),
+		topics.DocEffectsFilter(),
 	}
 }
 
@@ -209,14 +215,19 @@ func (m *Manager) handle(ctx context.Context, topic string, payload []byte) {
 		m.receiveLocalRegistration(ctx, driverID, payload)
 		return
 	}
-	if _, found := topics.LocalEffectEventsDriver(topic); found {
-		m.receiveLocalEvent(ctx, payload)
+	if driverID, found := topics.LocalEffectEventsDriver(topic); found {
+		m.receiveLocalEvent(ctx, driverID, payload)
+		return
+	}
+	if doc, found := topics.ParseDoc(topic); found && doc.IsEffects() {
+		m.receiveEffect(ctx, payload)
 	}
 }
 
 // C.6.16.3: sends the command to the renderer and waits for its
 // notification; a renderer that does not exist, does not support the type,
-// is not connected or is already running a command gives error 200.
+// is not connected, is already running a command or runs an <effect>
+// element of the type gives error 200 (Table C.83).
 func (m *Manager) receiveCommand(ctx context.Context, rendererID string, payload []byte) {
 	var wire wireCommand
 	if err := json.Unmarshal(payload, &wire); err != nil || wire.RequestID == "" {
@@ -224,7 +235,8 @@ func (m *Manager) receiveCommand(ctx context.Context, rendererID string, payload
 		return
 	}
 	current, found := m.renderers[rendererID]
-	if !found || !slices.Contains(current.SupportedTypes, wire.EffectType) || !current.connected {
+	if !found || !slices.Contains(current.SupportedTypes, wire.EffectType) || !current.connected ||
+		m.takenByEffect(rendererID, wire.EffectType) {
 		m.publishResult(ctx, rendererID, wireResult{RequestID: wire.RequestID, Error: notActuated})
 		return
 	}
@@ -262,9 +274,15 @@ func (m *Manager) expire(ctx context.Context, nodeID string, requestID string) {
 	m.publishResult(ctx, m.nodes[nodeID].rendererID, wireResult{RequestID: requestID, Error: notActuated})
 }
 
-// Table A.33: the transition gives the state of the effect of the node,
-// written and told; the last one a command waits for answers it.
-func (m *Manager) receiveTransition(ctx context.Context, wire wireTransition) {
+// Table A.33 of the renderer: on an <effect> element, the renderer follows
+// it; on a command, the transition gives the state of the effect of the
+// node, written and told, and the last one the command waits for answers
+// it.
+func (m *Manager) receiveTransition(ctx context.Context, sender *renderer, wire wireTransition) {
+	if effect, found := m.effects[wire.NodeID]; found {
+		m.receiveEffectTransition(ctx, sender, effect, wire)
+		return
+	}
 	effect, found := m.nodes[wire.NodeID]
 	if !found {
 		slog.Error("transition of an unknown node", "nodeId", wire.NodeID)
@@ -343,8 +361,14 @@ func (m *Manager) sendToRenderer(ctx context.Context, current *renderer, message
 
 // Adds or rewrites the renderer in the storage and tells the change; a
 // failed write is logged, and the next change rewrites the whole record.
+// The renderer not connected leaves the <effect> elements, and each one
+// takes the renderers that can render it.
 func (m *Manager) save(ctx context.Context, current *renderer, event string) {
 	m.renderers[current.ID] = current
+	if !current.connected {
+		m.leaveEffects(current.ID)
+	}
+	m.enterEffects(ctx)
 	if err := m.store.SensoryEffectRendererWrite(ctx, current.ID, current.fields()); err != nil {
 		slog.Error("renderer not written", "rendererId", current.ID, "error", err)
 		return
@@ -353,9 +377,10 @@ func (m *Manager) save(ctx context.Context, current *renderer, event string) {
 }
 
 // Takes the renderer out of the registry: its commands waiting get error
-// 200, and its nodes are dropped.
+// 200, its nodes are dropped, and it leaves the <effect> elements.
 func (m *Manager) remove(ctx context.Context, current *renderer) {
 	delete(m.renderers, current.ID)
+	m.leaveEffects(current.ID)
 	m.failPending(ctx, current)
 	for nodeID, effect := range m.nodes {
 		if effect.rendererID == current.ID {
