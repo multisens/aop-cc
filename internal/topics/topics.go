@@ -1,6 +1,7 @@
 // Package topics builds the names of the topics this service publishes and
 // subscribes: the transport layer ones and the ones of
-// aop-application-lifecycle-manager and aop-sensory-effect-manager.
+// aop-application-lifecycle-manager, aop-sensory-effect-manager and
+// ginga-ncl-remote-device-manager.
 package topics
 
 import (
@@ -35,10 +36,34 @@ const (
 	tlBase            = "tlm"
 	servicesTopic     = "aop/services"
 	lifecycleBase     = "aop/application-lifecycle-manager"
-	remoteEffectsBase = "aop/remote-devices/sensory-effect"
+	remoteDevicesBase = "aop/remote-devices"
+	remoteEffectsBase = remoteDevicesBase + "/sensory-effect"
 	effectsBase       = "aop/sensory-effect-manager/renderers"
 	localEffectsBase  = "aop/sensory-effect-renderers"
+	docLevel          = "doc"
+	docNodesLeaf      = "nodes"
+	docDevicesLevel   = "devices"
+	actionLeaf        = "actionNotification"
+	valueLeaf         = "value"
+	reportLeaf        = "eventNotification"
+	attributionEvent  = "attributionEvent"
+	// The deepest topic below {doc} the Ginga-NCL engine hears, leaf
+	// included.
+	docDepth = 16
+	// The shallowest action on a media node: body, node, event and leaf.
+	shallowestAction = 4
+	// The shallowest value of a property of a media node: body, node,
+	// property, event and leaf.
+	shallowestValue = 5
 )
+
+// DocTopic is a topic of the document of an NCL application, below
+// aop/{service}/{app}/doc; Levels are the levels below it.
+type DocTopic struct {
+	Service string
+	App     string
+	Levels  []string
+}
 
 // slsFragments are the metadataURI values that have a topic.
 var slsFragments = map[string]bool{
@@ -245,6 +270,12 @@ func Services() string {
 	return servicesTopic
 }
 
+// RemoteDevicesCleared is the notice of tv3ws that it started with no
+// registration of an API version.
+func RemoteDevicesCleared() string {
+	return remoteDevicesBase + "/cleared"
+}
+
 // RemoteEffectRegistry is the change of a registration of the
 // sensory-effect class, published by tv3ws.
 func RemoteEffectRegistry() string {
@@ -327,6 +358,131 @@ func LocalEffectEventsDriver(topic string) (string, bool) {
 // LocalEffectCommand is the command to the local renderer.
 func LocalEffectCommand(driverID string) string {
 	return localEffectsBase + "/" + driverID + "/command"
+}
+
+// RemoteDeviceEventsFilter is the subscription filter of the events of
+// the remote-device event class (C.6.15.6) of every class, relayed by
+// tv3ws.
+func RemoteDeviceEventsFilter() string {
+	return remoteDevicesBase + "/+/events"
+}
+
+// RemoteDeviceEventsClass is the class of an events topic; false for any
+// other topic.
+func RemoteDeviceEventsClass(topic string) (string, bool) {
+	return middleLevel(topic, remoteDevicesBase+"/", "/events")
+}
+
+// RemoteDeviceRegistryFilter is the subscription filter of the changes of
+// the registrations of every class, published by tv3ws.
+func RemoteDeviceRegistryFilter() string {
+	return remoteDevicesBase + "/+/registry"
+}
+
+// RemoteDeviceRegistryClass is the class of a registry topic; false for
+// any other topic.
+func RemoteDeviceRegistryClass(topic string) (string, bool) {
+	return middleLevel(topic, remoteDevicesBase+"/", "/registry")
+}
+
+// RemoteDeviceFromDeviceFilter is the subscription filter of what every
+// device of every class sends, relayed by tv3ws.
+func RemoteDeviceFromDeviceFilter() string {
+	return remoteDevicesBase + "/+/+/from-device"
+}
+
+// RemoteDeviceFromDevice is the class and the handle of a from-device
+// topic; false for any other topic.
+func RemoteDeviceFromDevice(topic string) (string, string, bool) {
+	rest, found := strings.CutPrefix(topic, remoteDevicesBase+"/")
+	if !found {
+		return "", "", false
+	}
+	levels := strings.Split(rest, "/")
+	if len(levels) != 3 || levels[0] == "" || levels[1] == "" || levels[2] != "from-device" {
+		return "", "", false
+	}
+	return levels[0], levels[1], true
+}
+
+// RemoteDeviceToDevice is what tv3ws sends to the device of the handle, of
+// the class.
+func RemoteDeviceToDevice(deviceClass string, handle string) string {
+	return remoteDevicesBase + "/" + deviceClass + "/" + handle + "/to-device"
+}
+
+// DocNodesFilter is the subscription filter of the node inventory of every
+// NCL application, published by the Ginga-NCL engine.
+func DocNodesFilter() string {
+	return "aop/+/+/" + docLevel + "/" + docNodesLeaf
+}
+
+// DocActionFilters are the subscription filters of the actions on the
+// media nodes of every NCL application, at each depth the engine hears.
+func DocActionFilters() []string {
+	return docLeafFilters(shallowestAction, actionLeaf)
+}
+
+// DocValueFilters are the subscription filters of the values of the
+// properties of the media nodes of every NCL application.
+func DocValueFilters() []string {
+	return docLeafFilters(shallowestValue, valueLeaf)
+}
+
+// ParseDoc splits a topic of the document of an NCL application; false for
+// any other topic.
+func ParseDoc(topic string) (DocTopic, bool) {
+	levels := strings.Split(topic, "/")
+	if len(levels) < 5 || levels[0] != "aop" || levels[3] != docLevel || levels[1] == "" || levels[2] == "" {
+		return DocTopic{}, false
+	}
+	return DocTopic{Service: levels[1], App: levels[2], Levels: levels[4:]}, true
+}
+
+// IsDocNodes tells the node inventory from the other levels.
+func (t DocTopic) IsDocNodes() bool {
+	return len(t.Levels) == 1 && t.Levels[0] == docNodesLeaf
+}
+
+// IsAction tells an action on a node from the other levels.
+func (t DocTopic) IsAction() bool {
+	return len(t.Levels) > 0 && t.Levels[len(t.Levels)-1] == actionLeaf
+}
+
+// IsValue tells the value of a property of a node from the other levels.
+func (t DocTopic) IsValue() bool {
+	n := len(t.Levels)
+	return n >= 2 && t.Levels[n-1] == valueLeaf && t.Levels[n-2] == attributionEvent
+}
+
+// DocDevices is the list of the available devices of the class, for the
+// document of the application (A.3.20.3).
+func DocDevices(service string, app string, deviceClass string) string {
+	return docPrefix(service, app) + "/" + docDevicesLevel + "/" + deviceClass
+}
+
+// DocReport is the report of a transition of an event of the node at the
+// path below {doc}, of the interface label when not empty.
+func DocReport(service string, app string, path string, label string, event string) string {
+	topic := docPrefix(service, app) + "/" + path
+	if label != "" {
+		topic += "/" + label
+	}
+	return topic + "/" + event + "/" + reportLeaf
+}
+
+func docPrefix(service string, app string) string {
+	return "aop/" + service + "/" + app + "/" + docLevel
+}
+
+// One filter for each depth below {doc}, from the shallowest to the
+// deepest the engine hears, ending in the leaf.
+func docLeafFilters(shallowest int, leaf string) []string {
+	filters := []string{}
+	for depth := shallowest; depth <= docDepth; depth++ {
+		filters = append(filters, "aop/+/+/"+docLevel+strings.Repeat("/+", depth-1)+"/"+leaf)
+	}
+	return filters
 }
 
 // The single level between prefix and suffix; false when the topic does

@@ -2,8 +2,8 @@
 // acquisition of the transport layer signaling and what derives from it for
 // the Application Catalog, the media of the tuned service and the files of
 // the applications, the object proxy, the Application Context Cache, the
-// application lifecycle manager, the platform capabilities and the sensory
-// effect manager.
+// application lifecycle manager, the platform capabilities, the sensory
+// effect manager and the Remote Device Manager of Ginga-NCL.
 package main
 
 import (
@@ -29,6 +29,7 @@ import (
 	"github.com/multisens/aop-cc/internal/config"
 	"github.com/multisens/aop-cc/internal/dashstreams"
 	"github.com/multisens/aop-cc/internal/lifecycle"
+	"github.com/multisens/aop-cc/internal/nclrdm"
 	"github.com/multisens/aop-cc/internal/origin"
 	"github.com/multisens/aop-cc/internal/proxy"
 	"github.com/multisens/aop-cc/internal/sensoryeffect"
@@ -112,6 +113,11 @@ func main() {
 	for _, filter := range sensoryeffect.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: effectManager.Receive})
 	}
+
+	remoteDeviceManager := nclrdm.New(client, store)
+	for _, filter := range nclrdm.Filters() {
+		client.Subscribe(broker.Subscription{Filter: filter, Receive: remoteDeviceManager.Receive})
+	}
 	if err := client.Connect(ctx); err != nil {
 		slog.Error("MQTT client not started", "error", err)
 		os.Exit(1)
@@ -130,6 +136,7 @@ func main() {
 	go platformCapabilities.Run(ctx)
 	go lifecycleManager.Run(ctx)
 	go effectManager.Run(ctx)
+	go remoteDeviceManager.Run(ctx)
 	signalingAcquisition.Run(ctx)
 
 	shutdown([]*http.Server{server, cacheServer}, client)

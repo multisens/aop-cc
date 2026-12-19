@@ -57,9 +57,10 @@ type CacheUsage struct {
 
 // RemoteDevice is a registration of C.6.15.2 as tv3ws projects it in
 // remote-device:{handle} (API version 2.0) or v100.0:remote-device:{handle}
-// (100.0). State is empty in 2.0, which does not keep it.
+// (100.0). State and DeviceID are empty in 2.0, which does not keep them.
 type RemoteDevice struct {
 	Handle         string
+	DeviceID       string
 	DeviceClass    string
 	SupportedTypes []string
 	State          string
@@ -391,7 +392,7 @@ func (s *Store) RemoteDevice(ctx context.Context, apiVersion string, handle stri
 	if len(fields) == 0 {
 		return RemoteDevice{}, false, nil
 	}
-	device := RemoteDevice{Handle: handle, DeviceClass: fields["deviceClass"], State: fields["state"]}
+	device := RemoteDevice{Handle: handle, DeviceID: fields["deviceId"], DeviceClass: fields["deviceClass"], State: fields["state"]}
 	if err := json.Unmarshal([]byte(fields["supportedTypes"]), &device.SupportedTypes); err != nil {
 		return RemoteDevice{}, false, fmt.Errorf("supportedTypes of %s: %w", handle, err)
 	}
