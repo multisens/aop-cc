@@ -45,7 +45,7 @@ func (p *fakePublisher) last(t *testing.T, topic string) string {
 	t.Helper()
 	payloads := p.on(topic)
 	if len(payloads) == 0 {
-		t.Fatalf("nada publicado em %s", topic)
+		t.Fatalf("nothing published on %s", topic)
 	}
 	return payloads[len(payloads)-1]
 }
@@ -136,36 +136,36 @@ func TestTheListFollowsTheAvailableDevices(t *testing.T) {
 	listTopic := topics.DocDevices(service, app, class)
 	available(m, store, apiVersionV2, "h1", "h1", "image/png")
 	if got := publisher.on(topics.RemoteDeviceToDevice(class, "h1")); len(got) != 1 || got[0] != capabilityRequestPayload {
-		t.Fatalf("pedido de capacidades na 2.0 (Tabela C.78): %v", got)
+		t.Fatalf("capability request in 2.0 (Table C.78): %v", got)
 	}
 	if len(publisher.on(listTopic)) != 0 {
-		t.Fatal("lista publicada sem aplicacao NCL")
+		t.Fatal("list published with no NCL application")
 	}
 
 	started(m, store)
 	if got, want := publisher.last(t, listTopic), `[{"id":"h1","supportedTypes":["image/png"]}]`; got != want {
-		t.Fatalf("lista no inicio da aplicacao = %s, quero %s", got, want)
+		t.Fatalf("list at the start of the application = %s, want %s", got, want)
 	}
 	available(m, store, apiVersionV2, "h2", "h2")
 	if got, want := publisher.last(t, listTopic), `[{"id":"h1","supportedTypes":["image/png"]},{"id":"h2","supportedTypes":[]}]`; got != want {
-		t.Fatalf("lista = %s, quero %s", got, want)
+		t.Fatalf("list = %s, want %s", got, want)
 	}
 
 	fromDevice(m, "h2", `{"capabilities":[{"name":"screenSize","value":"1920,1080"},{"name":"screenGraphicSize","value":[1280,720]}]}`)
 	want := `[{"id":"h1","supportedTypes":["image/png"]},` +
 		`{"id":"h2","supportedTypes":[],"screenSize":"1920,1080","screenGraphicSize":"1280,720"}]`
 	if got := publisher.last(t, listTopic); got != want {
-		t.Fatalf("lista com as capacidades (Tabela C.79) = %s, quero %s", got, want)
+		t.Fatalf("list with the capabilities (Table C.79) = %s, want %s", got, want)
 	}
 
 	unavailable(m, apiVersionV2, "h1", "h1")
 	if got, want := publisher.last(t, listTopic), `[{"id":"h2","supportedTypes":[],"screenSize":"1920,1080","screenGraphicSize":"1280,720"}]`; got != want {
-		t.Fatalf("lista sem o dispositivo que saiu = %s, quero %s", got, want)
+		t.Fatalf("list without the device that left = %s, want %s", got, want)
 	}
 
 	inventory(m, ``)
 	if got := publisher.last(t, listTopic); got != "" {
-		t.Fatalf("fim da aplicacao: lista %q, quero a publicacao vazia", got)
+		t.Fatalf("end of the application: list %q, want the empty publication", got)
 	}
 }
 
@@ -193,20 +193,20 @@ func TestActionsAndTransitionsOfACopy(t *testing.T) {
 		`{"nodeId":"mRD00","appId":"app","eventType":"presentation","action":"start"}`,
 	}
 	if len(sent) != 2 || sent[0] != want[0] || sent[1] != want[1] {
-		t.Fatalf("ao dispositivo = %v, quero %v", sent, want)
+		t.Fatalf("to the device = %v, want %v", sent, want)
 	}
 
 	report := doc + "/presentationEvent/eventNotification"
 	fromDevice(m, "h1", `{"nodeId":"mRD00","appId":"app","eventType":"presentation","transition":"starts"}`)
 	fromDevice(m, "h2", `{"nodeId":"mRD00","appId":"app","eventType":"presentation","transition":"stops"}`)
 	if got := publisher.on(report); len(got) != 1 || got[0] != `{"transition":"starts","device":"h1"}` {
-		t.Fatalf("relatos ao motor = %v, quero so o do dispositivo da copia", got)
+		t.Fatalf("reports to the engine = %v, want only the one of the device of the copy", got)
 	}
 
 	fromDevice(m, "h1", `{"nodeId":"mRD00","appId":"app","eventType":"presentation","transition":"pauses"}`)
 	m.handle(context.Background(), doc+"/presentationEvent/actionNotification", []byte(`{"action":"stop"}`))
 	if len(publisher.on(toDevice)) != before+2 {
-		t.Fatal("acao enviada ao dispositivo em stand-by")
+		t.Fatal("action sent to the device in stand-by")
 	}
 	m.handle(context.Background(), doc+"/width/attributionEvent/value", []byte(`"25%"`))
 	fromDevice(m, "h1", `{"nodeId":"mRD00","appId":"app","eventType":"presentation","transition":"resumes"}`)
@@ -216,7 +216,7 @@ func TestActionsAndTransitionsOfACopy(t *testing.T) {
 		`{"nodeId":"mRD00","label":"width","appId":"app","eventType":"attribution","action":"start","value":"25%"}`,
 	}
 	if len(sent) != 2 || sent[0] != want[0] || sent[1] != want[1] {
-		t.Fatalf("acoes guardadas enviadas na retomada = %v, quero %v", sent, want)
+		t.Fatalf("kept actions sent on resumption = %v, want %v", sent, want)
 	}
 }
 
@@ -228,22 +228,22 @@ func TestSessionOfTheApplicationIn100(t *testing.T) {
 	available(m, store, apiVersionV100, "h1", "d1", "image/png")
 	toDevice := topics.RemoteDeviceToDevice(class, "h1")
 	if len(publisher.on(toDevice)) != 0 {
-		t.Fatal("pedido de capacidades na 100.0 sem aplicacao")
+		t.Fatal("capability request in 100.0 with no application")
 	}
 	started(m, store)
 	if got := publisher.on(toDevice); len(got) != 1 || got[0] != capabilityRequestPayload {
-		t.Fatalf("pedido de capacidades na sessao da aplicacao: %v", got)
+		t.Fatalf("capability request in the session of the application: %v", got)
 	}
 	if got := publisher.last(t, listTopic); got != `[{"id":"d1","supportedTypes":["image/png"]}]` {
-		t.Fatalf("lista com o deviceId = %s", got)
+		t.Fatalf("list with the deviceId = %s", got)
 	}
 	inventory(m, `[{"id":"b","type":"body"},{"id":"m","type":"media","mime":"image/png","device":"vr"}]`)
 	if len(publisher.on(toDevice)) != 1 {
-		t.Fatal("capacidades pedidas de novo na mesma sessao")
+		t.Fatal("capabilities asked again in the same session")
 	}
 	fromDevice(m, "h1", `{"event":"sessionEnded","reason":"closedByDevice"}`)
 	if got := publisher.last(t, listTopic); got != `[]` {
-		t.Fatalf("lista depois do fim da sessao = %s, quero vazia", got)
+		t.Fatalf("list after the end of the session = %s, want empty", got)
 	}
 }
 
@@ -255,7 +255,7 @@ func TestTheSensoryEffectClassIsLeftOut(t *testing.T) {
 	m.handle(context.Background(), "aop/remote-devices/sensory-effect/events",
 		mustJSON(wireAvailability{EventType: eventAvailable, ClassID: "sensory-effect", DeviceID: "x", Handle: "x", APIVersion: apiVersionV2}))
 	if len(publisher.published) != 0 {
-		t.Fatalf("publicado para a classe sensory-effect: %v", publisher.published)
+		t.Fatalf("published for the sensory-effect class: %v", publisher.published)
 	}
 }
 
