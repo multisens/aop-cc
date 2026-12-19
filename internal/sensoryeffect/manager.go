@@ -159,6 +159,7 @@ func New(publisher Publisher, store Store, timeout time.Duration) *Manager {
 func Filters() []string {
 	return []string{
 		topics.RemoteEffectRegistry(),
+		topics.RemoteDevicesCleared(),
 		topics.RemoteEffectFromDeviceFilter(),
 		topics.EffectCommandFilter(),
 		topics.LocalEffectRegistrationFilter(),
@@ -192,7 +193,7 @@ func (m *Manager) Run(ctx context.Context) {
 }
 
 func (m *Manager) handle(ctx context.Context, topic string, payload []byte) {
-	if topic == topics.RemoteEffectRegistry() {
+	if topic == topics.RemoteEffectRegistry() || topic == topics.RemoteDevicesCleared() {
 		m.receiveRegistry(ctx, payload)
 		return
 	}

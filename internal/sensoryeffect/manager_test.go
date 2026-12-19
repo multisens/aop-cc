@@ -134,6 +134,21 @@ func TestRemoteRendererLifecycle(t *testing.T) {
 	}
 }
 
+// tv3ws that starts with no registration of a version takes the renderers
+// of that version out of the registry.
+func TestClearedRemovesTheRenderersOfTheVersion(t *testing.T) {
+	publisher, store, manager := start(t)
+	store.addDevice("2.0", handleA, "sensory-effect", "WindType", "light")
+
+	manager.Receive(topics.RemoteEffectRegistry(), registry("registered", handleA, "2.0", false))
+	rendererID := waitChange(t, publisher, "added")
+	manager.Receive(topics.RemoteDevicesCleared(), []byte(`{"event":"cleared","apiVersion":"2.0"}`))
+	waitChange(t, publisher, "removed")
+	if _, found := store.renderers[rendererID]; found {
+		t.Fatal("renderizador da versao limpa continua gravado")
+	}
+}
+
 // C.6.16.3: the command goes with a nodeId; the notification of Table A.33
 // answers it with the state after the transition; no notification, a
 // renderer busy, a type not supported or a device not connected give error
