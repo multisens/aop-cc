@@ -258,3 +258,18 @@ func TestTheSensoryEffectClassIsLeftOut(t *testing.T) {
 		t.Fatalf("publicado para a classe sensory-effect: %v", publisher.published)
 	}
 }
+
+// The registrations already stored at the start leave out the
+// sensory-effect class too.
+func TestTheStoredSensoryEffectRegistrationsAreLeftOut(t *testing.T) {
+	m, publisher, store := newManager()
+	for _, apiVersion := range []string{apiVersionV2, apiVersionV100} {
+		store.devices[apiVersion+" x"] = storage.RemoteDevice{Handle: "x", DeviceID: "x",
+			DeviceClass: "sensory-effect", SupportedTypes: []string{"WindType"}, State: stateConnected}
+	}
+	m.loadDevices(context.Background())
+	started(m, store)
+	if len(publisher.published) != 0 {
+		t.Fatalf("published for the sensory-effect class: %v", publisher.published)
+	}
+}

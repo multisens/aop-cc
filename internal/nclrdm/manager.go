@@ -202,9 +202,10 @@ func (m *Manager) handle(ctx context.Context, topic string, payload []byte) {
 	}
 }
 
-// Takes the registrations already stored: in 100.0, the connected ones; in
-// 2.0, every one, as the version does not keep the connection. Their
-// availability order is the order read.
+// Takes the registrations already stored, but the ones of the
+// sensory-effect class: in 100.0, the connected ones; in 2.0, every one, as
+// the version does not keep the connection. Their availability order is the
+// order read.
 func (m *Manager) loadDevices(ctx context.Context) {
 	for _, apiVersion := range []string{apiVersionV2, apiVersionV100} {
 		handles, err := m.store.RemoteDeviceHandles(ctx, apiVersion)
@@ -215,6 +216,9 @@ func (m *Manager) loadDevices(ctx context.Context) {
 		for _, handle := range handles {
 			registration, found, err := m.store.RemoteDevice(ctx, apiVersion, handle)
 			if err != nil || !found {
+				continue
+			}
+			if registration.DeviceClass == sensoryEffectClass {
 				continue
 			}
 			if apiVersion == apiVersionV100 && registration.State != stateConnected {
