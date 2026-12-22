@@ -282,7 +282,7 @@ func TestContractPrivateBases(t *testing.T) {
 	if err != nil || slices.Contains(persisted, base) {
 		t.Fatalf("persisted outside the cache: %v %v", persisted, err)
 	}
-	document := BaseDocument{LastModified: 1000, Document: `<ncl id="a"/>`, Saved: true}
+	document := BaseDocument{Original: DigestOf([]byte("a")), Document: `<ncl id="a"/>`, Saved: true}
 	stored, _, err := store.PrivateBaseDocumentWrite(ctx, base, "a", document, time.Now(), Quota{ByService: 1000})
 	if err != nil || !stored {
 		t.Fatalf("document not stored: %v %v", stored, err)

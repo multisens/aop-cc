@@ -12,6 +12,13 @@ import (
 	"github.com/multisens/aop-cc/internal/storage"
 )
 
+// An NCL document of a private base and the digest of its original.
+type ownDocument struct {
+	url      string
+	body     []byte
+	original string
+}
+
 // The application whose entry point is the NCL document with the id, among
 // those of the bases baseID reaches (Table A.40: documentId is the id of the
 // <ncl> element).
@@ -19,12 +26,12 @@ func (m *Manager) applicationOfDocument(ctx context.Context, baseID string, docu
 	storage.PrivateApplication, bool) {
 	for _, nestedID := range m.reachedFrom(baseID) {
 		for _, app := range m.written[m.open.contextID][nestedID].Applications {
-			body, err := m.readDocument(ctx, nestedID, app, app.EntryPoint)
+			document, err := m.readDocument(ctx, nestedID, app, app.EntryPoint)
 			if err != nil {
 				slog.Info("document of the private base not read", "uri", app.EntryPoint, "error", err)
 				continue
 			}
-			if nclID(body) == documentID {
+			if nclID(document.body) == documentID {
 				return nestedID, app, true
 			}
 		}
@@ -35,23 +42,24 @@ func (m *Manager) applicationOfDocument(ctx context.Context, baseID string, docu
 // The document added by command, when it has the id, and the base it was
 // read from: that of its application or, without one, of those its base
 // reaches.
-func (m *Manager) contentOfID(ctx context.Context, document addedDocument, documentID string) (string, []byte, bool) {
-	for _, nestedID := range m.reachedFrom(document.baseID) {
+func (m *Manager) contentOfID(ctx context.Context, added addedDocument, documentID string) (string, ownDocument,
+	bool) {
+	for _, nestedID := range m.reachedFrom(added.baseID) {
 		for _, app := range m.written[m.open.contextID][nestedID].Applications {
-			if document.appID != "" && document.appID != app.AppID {
+			if added.appID != "" && added.appID != app.AppID {
 				continue
 			}
-			body, err := m.readDocument(ctx, nestedID, app, document.uri)
+			document, err := m.readDocument(ctx, nestedID, app, added.uri)
 			if err != nil {
-				slog.Info("document of the private base not read", "uri", document.uri, "error", err)
+				slog.Info("document of the private base not read", "uri", added.uri, "error", err)
 				continue
 			}
-			if nclID(body) == documentID {
-				return nestedID, body, true
+			if nclID(document.body) == documentID {
+				return nestedID, document, true
 			}
 		}
 	}
-	return "", nil, false
+	return "", ownDocument{}, false
 }
 
 // The document added by command is in the base or in an application the base
@@ -61,21 +69,21 @@ func (m *Manager) reachesDocument(baseID string, document addedDocument) bool {
 	return isOfApplication || m.reaches(baseID, document.baseID)
 }
 
-// The file of an NCL document, from the origin of its application.
+// The NCL document as its private base has it, from the origin of its application.
 func (m *Manager) readDocument(ctx context.Context, appContextID string, app storage.PrivateApplication, uri string) (
-	[]byte, error) {
+	ownDocument, error) {
 	address, err := m.documentURL(appContextID, app.EntryPoint, uri)
 	if err != nil {
-		return nil, err
+		return ownDocument{}, err
 	}
-	body, err := m.reader.Read(ctx, address)
+	body, original, err := m.reader.Read(ctx, address)
 	if err != nil {
-		return nil, err
+		return ownDocument{}, err
 	}
 	if nclID(body) == "" {
-		return nil, errors.New("not an NCL document with an id")
+		return ownDocument{}, errors.New("not an NCL document with an id")
 	}
-	return body, nil
+	return ownDocument{url: address, body: body, original: original}, nil
 }
 
 // The URL of a document in the origin of its application: under the context

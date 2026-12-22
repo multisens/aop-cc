@@ -5,6 +5,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,14 +89,23 @@ type PrivateFile struct {
 // BaseDocument is an NCL document a private base keeps (ABNT NBR 25608,
 // A.3.22.2): that of the entry point of an application, by its appId, with
 // the results of the editing commands of its service, or one added as
-// content, by its URI. LastModified is that of the original in the carousel,
-// in milliseconds; 0 for one by broadband. A Saved one stays when the base
-// closes.
+// content, by its URI. Original is the DigestOf the original document it comes
+// from. A Saved one stays when the base closes.
 type BaseDocument struct {
-	LastModified int64  `json:"lastModified"`
-	Document     string `json:"document"`
-	Saved        bool   `json:"saved"`
-	Content      bool   `json:"content"`
+	Original string `json:"original"`
+	Document string `json:"document"`
+	Saved    bool   `json:"saved"`
+	Content  bool   `json:"content"`
+}
+
+// OriginalHeader is the response header with the Original of a BaseDocument
+// that the object proxy serves.
+const OriginalHeader = "X-Original-Digest"
+
+// DigestOf identifies the content of an original document.
+func DigestOf(body []byte) string {
+	digest := sha256.Sum256(body)
+	return hex.EncodeToString(digest[:])
 }
 
 // CacheUsage is the use of the Application Context Cache, in bytes: by DTV

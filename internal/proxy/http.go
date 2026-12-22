@@ -114,9 +114,18 @@ func (p *Proxy) serveApplication(w http.ResponseWriter, r *http.Request, label s
 		http.Error(w, "unknown application origin", http.StatusNotFound)
 		return
 	}
-	if p.serveEdited(w, r, label) {
+	serveOriginal := func(w http.ResponseWriter, r *http.Request) {
+		p.serveBroadcast(w, r, tuned, tuning, appContextID)
+	}
+	if p.serveEdited(w, r, label, serveOriginal) {
 		return
 	}
+	serveOriginal(w, r)
+}
+
+// A file of the application, from the carousel or the cache.
+func (p *Proxy) serveBroadcast(w http.ResponseWriter, r *http.Request, tuned carousel.Carousel,
+	tuning Tuning, appContextID string) {
 	location := strings.TrimPrefix(r.URL.Path, "/")
 	match, err := p.findApplicationObject(r.Context(), tuned, appContextID, location)
 	if err != nil {
@@ -151,9 +160,12 @@ func (p *Proxy) serveCached(w http.ResponseWriter, r *http.Request, appContextID
 		return
 	}
 	if !found {
-		if !p.serveStored(w, r, appContextID, location) {
+		stored, isStored := p.storedDocument(r.Context(), appContextID, location)
+		if !isStored {
 			http.Error(w, reason, http.StatusNotFound)
+			return
 		}
+		serveStored(w, r, stored)
 		return
 	}
 	header := w.Header()

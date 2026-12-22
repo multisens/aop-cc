@@ -73,9 +73,16 @@ func (p *Proxy) serveBroadband(w http.ResponseWriter, r *http.Request, label str
 		http.Error(w, "unknown application origin", http.StatusNotFound)
 		return
 	}
-	if p.serveEdited(w, r, label) {
+	serveOriginal := func(w http.ResponseWriter, r *http.Request) {
+		p.serveFromServer(w, r, server)
+	}
+	if p.serveEdited(w, r, label, serveOriginal) {
 		return
 	}
+	serveOriginal(w, r)
+}
+
+func (p *Proxy) serveFromServer(w http.ResponseWriter, r *http.Request, server string) {
 	fetched, fetchedOK := p.forward(w, r, server+r.URL.RequestURI())
 	if !fetchedOK {
 		return

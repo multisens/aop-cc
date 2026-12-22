@@ -48,6 +48,7 @@ const (
 	docEffectsLeaf    = "effects"
 	docEditLeaf       = "edit"
 	docEditResultLeaf = "result"
+	docEditStoredLeaf = "stored"
 	actionLeaf        = "actionNotification"
 	valueLeaf         = "value"
 	reportLeaf        = "eventNotification"
@@ -505,6 +506,12 @@ func DocDevices(service string, app string, deviceClass string) string {
 // DocEdit is an editing command for the document of the application.
 func DocEdit(service string, app string) string {
 	return docPrefix(service, app) + "/" + docEditLeaf
+}
+
+// DocEditStored is an editing command for the document of an application
+// that is not running.
+func DocEditStored(service string, app string) string {
+	return DocEdit(service, app) + "/" + docEditStoredLeaf
 }
 
 // DocEditResultFilter is the subscription filter of the result of each

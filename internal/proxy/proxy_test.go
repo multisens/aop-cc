@@ -152,7 +152,8 @@ func (o *fakeOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (d fakeDocuments) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (
 	storage.BaseDocument, bool, error) {
 	document, found := d[appContextID+" "+appID]
-	return storage.BaseDocument{Document: document}, found, nil
+	original, body, _ := strings.Cut(document, " ")
+	return storage.BaseDocument{Original: original, Document: body}, found, nil
 }
 
 func (o *fakeOrigin) count(path string) int {
@@ -785,12 +786,17 @@ func TestEntryPointOfAnEditedNclApplicationIsTheDocumentOfItsBase(t *testing.T) 
 		contextA, f.url, contextA)
 	f.proxy.Receive("tlm/sls/1002/bald", []byte(bald))
 	original := f.getApp(contextA, "/aviso.txt").Body.String()
-	f.documents[contextA+" n"] = "<ncl/>"
-	f.documents[contextA+" h"] = "<html/>"
-	for _, page := range []*httptest.ResponseRecorder{
-		f.getApp(contextA, "/aviso.txt"),
-		f.getBroadband(contextA, "/web/main.ncl"),
-	} {
+	digestOf := func(page *httptest.ResponseRecorder) string { return storage.DigestOf(page.Body.Bytes()) }
+	broadband := digestOf(f.getBroadband(contextA, "/web/main.ncl"))
+	f.documents[contextA+" n"] = digestOf(f.getApp(contextA, "/aviso.txt")) + " <ncl/>"
+	f.documents[contextA+" h"] = " <html/>"
+	pages := []*httptest.ResponseRecorder{f.getApp(contextA, "/aviso.txt")}
+	if stale := f.getBroadband(contextA, "/web/main.ncl"); stale.Body.String() == "<ncl/>" {
+		t.Fatal("document of another original served")
+	}
+	f.documents[contextA+" n"] = broadband + " <ncl/>"
+	pages = append(pages, f.getBroadband(contextA, "/web/main.ncl"))
+	for _, page := range pages {
 		if page.Code != http.StatusOK || page.Body.String() != "<ncl/>" ||
 			page.Header().Get("Content-Type") != "application/x-ncl+xml" {
 			t.Fatalf("edited document: %d %q %q", page.Code, page.Body.String(), page.Header().Get("Content-Type"))
@@ -799,7 +805,7 @@ func TestEntryPointOfAnEditedNclApplicationIsTheDocumentOfItsBase(t *testing.T) 
 	if missing := f.getApp(contextA, "/result.ncl"); missing.Code != http.StatusNotFound {
 		t.Fatalf("document that is not in the base: %d", missing.Code)
 	}
-	f.documents[contextA+" result.ncl"] = `<ncl id="result"/>`
+	f.documents[contextA+" result.ncl"] = `digest <ncl id="result"/>`
 	if saved := f.getApp(contextA, "/result.ncl"); saved.Body.String() != `<ncl id="result"/>` {
 		t.Fatalf("saved document out of the carousel: %d %q", saved.Code, saved.Body.String())
 	}

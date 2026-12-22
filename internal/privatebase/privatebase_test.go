@@ -30,7 +30,10 @@ type fakeCache struct {
 	states map[string]cache.State
 }
 
+// The files by URL; an original apart when the base keeps the document.
 type fakeReader map[string]string
+
+const originalOf = "original of "
 
 var testOrigins = proxy.Origins{AppsDomain: "apps.localhost", PublicPort: 8080}
 
@@ -282,12 +285,16 @@ func TestAddedDocumentIsAFileOfTheApplication(t *testing.T) {
 	}
 }
 
-func (f fakeReader) Read(ctx context.Context, url string) ([]byte, error) {
+func (f fakeReader) Read(ctx context.Context, url string) ([]byte, string, error) {
 	body, found := f[url]
 	if !found {
-		return nil, fmt.Errorf("GET %s: 404", url)
+		return nil, "", fmt.Errorf("GET %s: 404", url)
 	}
-	return []byte(body), nil
+	original, isKept := f[originalOf+url]
+	if !isKept {
+		original = body
+	}
+	return []byte(body), storage.DigestOf([]byte(original)), nil
 }
 
 // A.3.22.2, Table A.38: removeDocument removes the document it names, and
@@ -351,6 +358,8 @@ func TestSavedDocumentStaysWhenTheBaseCloses(t *testing.T) {
 	edited := `{"command":"addNode","outcome":"applied","document":"<ncl id=\"poll\"><body/></ncl>"}`
 	f.manager.Receive("aop/"+scid+"/"+appA+"/doc/edit/result", []byte(edited))
 	end := request(topics.EndRequest(), appA)
+	f.files[originalOf+origin+"/main.ncl"] = `<ncl id="poll"/>`
+	f.files[origin+"/main.ncl"] = f.store.documents[contextA+" "+appA].Document
 	if got := f.command(fmt.Sprintf("saveDocument (%s, poll)", scid)); !slices.Equal(got, []string{end}) {
 		t.Fatalf("saveDocument published %v", got)
 	}
@@ -640,37 +649,148 @@ func TestPastStartTimeReachesTheFormatter(t *testing.T) {
 }
 
 func TestEditedDocumentIsKeptUntilTheOriginalChanges(t *testing.T) {
-	f := newTuned(t)
-	available := func(location string, version string) {
-		event := fmt.Sprintf(`{"contentLocation":"%s","lastModified":"%s"}`, location, version)
-		f.manager.Receive(topics.Object(serviceID, topics.ObjectAvailable), []byte(event))
+	key := contextA + " " + appA
+	main := testOrigins.ContextOrigin(contextA) + "/main.ncl"
+	nodes := "aop/" + scid + "/" + appA + "/doc/nodes"
+	// The object that comes may be the document or the package that has it.
+	available := func(f *fixture, location string) {
+		f.manager.Receive(topics.Object(serviceID, topics.ObjectAvailable), []byte(`{"contentLocation":"`+location+`"}`))
 	}
-	answer := func(service string, document string) {
-		result := fmt.Sprintf(`{"command":"addNode","outcome":"applied","document":"%s"}`, document)
+	answer := func(f *fixture, service string, document string) {
+		result := fmt.Sprintf(`{"id":"edit-1","command":"addNode","outcome":"applied","document":"%s"}`, document)
 		f.manager.Receive("aop/"+service+"/"+appA+"/doc/edit/result", []byte(result))
 	}
-	key := contextA + " " + appA
-	available("main.ncl", "2026-01-01T00:00:00Z")
-	answer(scid, "<ncl/>")
-	answer(scid, "")
-	answer(otherScid, "<other/>")
-	if f.store.documents[key].Document != "<ncl/>" || len(f.store.documents) != 1 {
-		t.Fatalf("documents %v", f.store.documents)
+	edited := func(t *testing.T) *fixture {
+		f := newTuned(t)
+		f.files[main] = `<ncl id="poll"/>`
+		f.manager.Receive(nodes, []byte(`[]`))
+		answer(f, scid, "<ncl/>")
+		answer(f, scid, "")
+		answer(f, otherScid, "<other/>")
+		if f.store.documents[key].Document != "<ncl/>" || len(f.store.documents) != 1 {
+			t.Fatalf("documents %v", f.store.documents)
+		}
+		f.store.documents[contextA+" saved.ncl"] = storage.BaseDocument{Saved: true, Content: true}
+		return f
 	}
-	available("main.ncl", "2026-01-01T00:00:00Z")
-	available("a.png", "2026-02-01T00:00:00Z")
-	if len(f.store.documents) != 1 {
-		t.Fatalf("documents %v", f.store.documents)
+	isKept := func(f *fixture) bool { return f.store.documents[key].Document != "" }
+
+	f := edited(t)
+	available(f, "a.png")
+	if !isKept(f) {
+		t.Fatal("edited document discarded with the same original")
 	}
-	available("main.ncl", "2026-02-01T00:00:00Z")
-	if len(f.store.documents) != 0 {
-		t.Fatalf("documents %v", f.store.documents)
+	f.files[main] = `<ncl id="poll"><head/></ncl>`
+	available(f, "app.pkg")
+	if isKept(f) || len(f.store.documents) != 1 {
+		t.Fatalf("documents after a new original %v", f.store.documents)
 	}
-	answer(scid, "<ncl/>")
+	// The application still presents the previous version.
+	f.manager.Receive(nodes, []byte(`[]`))
+	answer(f, scid, "<ncl/>")
+	if isKept(f) {
+		t.Fatal("edit of the previous version kept")
+	}
+	f.manager.Receive(nodes, nil)
+	f.manager.Receive(nodes, []byte(`[]`))
+	answer(f, scid, "<ncl/>")
+	if !isKept(f) {
+		t.Fatal("edit of the new version not kept")
+	}
+
+	f.files[main] = `<ncl id="poll"><body/></ncl>`
+	f.manager.Receive(nodes, nil)
+	f.manager.Receive(nodes, []byte(`[]`))
+	if isKept(f) {
+		t.Fatal("edited document kept after its application opened a new original")
+	}
+
+	f = edited(t)
 	f.command("removeApplication (" + scid + ", " + appA + ")")
-	if len(f.store.documents) != 0 {
-		t.Fatalf("documents %v", f.store.documents)
+	if isKept(f) {
+		t.Fatal("edited document kept without its application")
 	}
+}
+
+// A.3.22.2: the entities are those of a document in an open private base,
+// presented or not.
+func TestDocumentIsEditedWithoutAPresentation(t *testing.T) {
+	const set = "setPropertyValue (" + scid + ", poll, question, left, 40%)"
+	start := "startDocument (" + scid + ", poll, , 0)"
+	stored := topics.DocEditStored(scid, appA)
+	setUp := func(t *testing.T) (*fixture, map[string]string) {
+		f := newTuned(t)
+		main := testOrigins.ContextOrigin(contextA) + "/main.ncl"
+		f.files[main] = `<ncl id="poll"/>`
+		sent := f.command(set)
+		if len(sent) != 1 || !strings.HasPrefix(sent[0], stored+" ") {
+			t.Fatalf("published %v", sent)
+		}
+		var message map[string]string
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(sent[0], stored+" ")), &message); err != nil {
+			t.Fatal(err)
+		}
+		if message["entryPointUrl"] != main || message["documentId"] != "poll" || message["value"] != "40%" ||
+			message["id"] == "" {
+			t.Fatalf("message %v", message)
+		}
+		return f, message
+	}
+	answer := func(f *fixture, id string, outcome string) {
+		f.manager.Receive("aop/"+scid+"/"+appA+"/doc/edit/result",
+			[]byte(fmt.Sprintf(`{"id":"%s","command":"setPropertyValue",%s}`, id, outcome)))
+		f.step()
+	}
+	const applied = `"outcome":"applied","document":"<ncl/>"`
+
+	t.Run("applied", func(t *testing.T) {
+		f, message := setUp(t)
+		if sent := f.command(start); len(sent) != 0 {
+			t.Fatalf("command ahead of the result: %v", sent)
+		}
+		answer(f, message["id"], applied)
+		if f.store.documents[contextA+" "+appA].Document != "<ncl/>" {
+			t.Fatalf("documents %v", f.store.documents)
+		}
+		if !slices.Equal(f.publisher.messages, []string{request(topics.StartRequest(), appA)}) {
+			t.Fatalf("published %v", f.publisher.messages)
+		}
+	})
+	t.Run("refused", func(t *testing.T) {
+		f, message := setUp(t)
+		f.command(start)
+		answer(f, message["id"], `"outcome":"ignored","reason":"no property"`)
+		if len(f.store.documents) != 0 || len(f.publisher.messages) != 1 {
+			t.Fatalf("documents %v, published %v", f.store.documents, f.publisher.messages)
+		}
+	})
+	t.Run("without an answer", func(t *testing.T) {
+		f, _ := setUp(t)
+		f.command(start)
+		f.clock = f.clock.Add(storedEditWait)
+		f.step()
+		if len(f.publisher.messages) != 1 {
+			t.Fatalf("published %v", f.publisher.messages)
+		}
+	})
+	t.Run("closed base", func(t *testing.T) {
+		f, message := setUp(t)
+		answer(f, message["id"], applied)
+		f.command("closeBase (" + contextA + ")")
+		f.command("deactivateBase (" + scid + ")")
+		f.command("closeBase (" + scid + ")")
+		if sent := f.command(set); len(sent) != 0 {
+			t.Fatalf("edit in a closed base: %v", sent)
+		}
+	})
+	t.Run("presentation", func(t *testing.T) {
+		f, message := setUp(t)
+		answer(f, message["id"], applied)
+		f.publisher.messages = nil
+		if sent := f.command("pauseDocument (" + scid + ", poll)"); len(sent) != 0 {
+			t.Fatalf("pause without a presentation: %v", sent)
+		}
+	})
 }
 
 func TestNewBaldUndoesWhatTheCommandsAskedToStore(t *testing.T) {

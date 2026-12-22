@@ -4,19 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/multisens/aop-cc/internal/storage"
 	"github.com/multisens/aop-cc/internal/topics"
 )
 
-type wireObjectEvent struct {
-	ContentLocation string    `json:"contentLocation"`
-	LastModified    time.Time `json:"lastModified"`
-}
-
 type wireEditResult struct {
+	ID       string `json:"id"`
 	Command  string `json:"command"`
 	Outcome  string `json:"outcome"`
 	Reason   string `json:"reason"`
@@ -40,6 +36,12 @@ func (m *Manager) receiveEditResult(doc topics.DocTopic, payload []byte) {
 		slog.Error("editing command refused by the formatter", "command", result.Command, "appId", doc.App,
 			"reason", result.Reason)
 	}
+	ctx := context.Background()
+	original := m.open.opened[doc.App]
+	if edit := m.open.edit; edit != nil && edit.id == result.ID {
+		m.open.edit = nil
+		original = edit.original
+	}
 	if result.Document == "" {
 		return
 	}
@@ -48,16 +50,25 @@ func (m *Manager) receiveEditResult(doc topics.DocTopic, payload []byte) {
 		slog.Info("edited document not kept: application not in an open private base", "appId", doc.App)
 		return
 	}
-	previous, _, err := m.store.PrivateBaseDocument(context.Background(), baseID, app.AppID)
+	current, err := m.readDocument(ctx, baseID, app, app.EntryPoint)
+	if err != nil {
+		slog.Error("edited document not kept: original not read", "appId", app.AppID, "error", err)
+		return
+	}
+	if original != "" && original != current.original {
+		slog.Info("edited document not kept: it comes from a previous version of the original", "appId", app.AppID)
+		return
+	}
+	previous, _, err := m.store.PrivateBaseDocument(ctx, baseID, app.AppID)
 	if err != nil {
 		slog.Error("document of a private base not read", "appId", app.AppID, "error", err)
 	}
 	document := storage.BaseDocument{
-		LastModified: m.open.versions[app.EntryPoint],
-		Document:     result.Document,
-		Saved:        previous.Saved,
+		Original: current.original,
+		Document: result.Document,
+		Saved:    previous.Saved && previous.Original == current.original,
 	}
-	if err := m.keep(context.Background(), baseID, app.AppID, document); err != nil {
+	if err := m.keep(ctx, baseID, app.AppID, document); err != nil {
 		slog.Error("edited document not kept", "appId", app.AppID, "error", err)
 	}
 }
@@ -86,18 +97,11 @@ func (m *Manager) saveDocument(ctx context.Context, baseID string, command Comma
 	if !isEntryPoint {
 		return m.saveContent(ctx, baseID, command.Arguments[documentIDParameter])
 	}
-	document, isStored, err := m.store.PrivateBaseDocument(ctx, nestedID, app.AppID)
+	own, err := m.readDocument(ctx, nestedID, app, app.EntryPoint)
 	if err != nil {
 		return err
 	}
-	if !isStored {
-		body, err := m.readDocument(ctx, nestedID, app, app.EntryPoint)
-		if err != nil {
-			return err
-		}
-		document = storage.BaseDocument{LastModified: m.open.versions[app.EntryPoint], Document: string(body)}
-	}
-	document.Saved = true
+	document := storage.BaseDocument{Original: own.original, Document: string(own.body), Saved: true}
 	if err := m.keep(ctx, nestedID, app.AppID, document); err != nil {
 		return err
 	}
@@ -112,50 +116,78 @@ func (m *Manager) saveContent(ctx context.Context, baseID string, documentID str
 		if !m.reachesDocument(baseID, added) {
 			continue
 		}
-		nestedID, body, found := m.contentOfID(ctx, added, documentID)
+		nestedID, own, found := m.contentOfID(ctx, added, documentID)
 		if !found {
 			continue
 		}
 		document := storage.BaseDocument{
-			LastModified: m.open.versions[added.uri],
-			Document:     string(body),
-			Saved:        true,
-			Content:      true,
+			Original: own.original,
+			Document: string(own.body),
+			Saved:    true,
+			Content:  true,
 		}
 		return m.keep(ctx, nestedID, added.uri, document)
 	}
 	return errors.New("document not in the private base")
 }
 
-// A new version of the original document replaces the edited one.
-func (m *Manager) receiveAvailable(serviceID int, payload []byte) {
+// A new version of an original document takes the place of the one the base
+// keeps, saved or not.
+func (m *Manager) receiveAvailable(serviceID int) {
 	if m.tuned == nil || *m.tuned != serviceID {
-		return
-	}
-	var event wireObjectEvent
-	if err := json.Unmarshal(payload, &event); err != nil {
-		slog.Error("object event does not decode", "serviceId", serviceID, "error", err)
 		return
 	}
 	ctx := context.Background()
 	m.followTuning(ctx)
-	version := event.LastModified.UnixMilli()
-	if m.open.contextID == "" || m.open.versions[event.ContentLocation] == version {
+	for baseID, base := range m.written[m.open.contextID] {
+		m.discardReplaced(ctx, baseID, base.Applications)
+	}
+}
+
+func (m *Manager) discardReplaced(ctx context.Context, baseID string, apps []storage.PrivateApplication) {
+	documents, err := m.store.PrivateBaseDocuments(ctx, baseID)
+	if err != nil {
+		slog.Error("documents of a private base not read", "baseId", baseID, "error", err)
 		return
 	}
-	m.open.versions[event.ContentLocation] = version
-	for _, entry := range m.signaled() {
-		if entry.entryPoint() != event.ContentLocation {
-			continue
-		}
-		edited, found, err := m.store.PrivateBaseDocument(ctx, entry.AppContextID, entry.AppID)
-		if err != nil {
-			slog.Error("edited document not read", "appId", entry.AppID, "error", err)
-			continue
-		}
-		if found && edited.LastModified != version {
-			m.removeStored(ctx, entry.AppContextID, entry.AppID)
-			slog.Info("edited document discarded: new version of the original", "appId", entry.AppID)
+	for name, document := range documents {
+		for _, app := range apps {
+			uri := name
+			if !document.Content {
+				uri = app.EntryPoint
+			}
+			if !document.Content && app.AppID != name {
+				continue
+			}
+			current, err := m.readDocument(ctx, baseID, app, uri)
+			if err == nil && current.original != document.Original {
+				m.removeStored(ctx, baseID, name)
+				slog.Info("document of the private base discarded: new version of the original", "name", name)
+			}
 		}
 	}
+}
+
+// Asks the formatter for an edit in the document of an application that is
+// not running (A.3.22.2: the entities are those of an open private base).
+func (m *Manager) editStored(ctx context.Context, baseID string, app storage.PrivateApplication,
+	command Command) error {
+	own, err := m.readDocument(ctx, baseID, app, app.EntryPoint)
+	if err != nil {
+		return err
+	}
+	m.edits++
+	edit := storedEdit{
+		id:       fmt.Sprintf("private-base-%d-%d", m.now().UnixMilli(), m.edits),
+		appID:    app.AppID,
+		original: own.original,
+		command:  command.Name,
+		deadline: m.now().Add(storedEditWait),
+	}
+	message := messageOf(command, app.AppID)
+	message["id"] = edit.id
+	message["entryPointUrl"] = own.url
+	m.open.edit = &edit
+	m.publish(ctx, topics.DocEditStored(m.open.contextID, app.AppID), message)
+	return nil
 }

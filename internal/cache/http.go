@@ -113,14 +113,23 @@ func (f *ProxyFetcher) Fetch(ctx context.Context, eventURL string) (storage.Cach
 }
 
 // Read gets the content of a URL of the proxy, with or without a
-// Last-Modified.
-func (f *ProxyFetcher) Read(ctx context.Context, fileURL string) ([]byte, error) {
+// Last-Modified, and the digest of its original: that of the content itself,
+// unless a private base keeps the document.
+func (f *ProxyFetcher) Read(ctx context.Context, fileURL string) ([]byte, string, error) {
 	response, err := f.get(ctx, fileURL)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer response.Body.Close()
-	return io.ReadAll(response.Body)
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	original := response.Header.Get(storage.OriginalHeader)
+	if original == "" {
+		original = storage.DigestOf(body)
+	}
+	return body, original, nil
 }
 
 func (f *ProxyFetcher) get(ctx context.Context, fileURL string) (*http.Response, error) {

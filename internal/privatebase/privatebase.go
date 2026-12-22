@@ -48,9 +48,10 @@ type CacheReader interface {
 	State(ctx context.Context, appContextID string) (cache.State, error)
 }
 
-// Reader reads a file from the object proxy, by the URL of its origin.
+// Reader reads a file from the object proxy, by the URL of its origin, with
+// the digest of its original.
 type Reader interface {
-	Read(ctx context.Context, url string) ([]byte, error)
+	Read(ctx context.Context, url string) (body []byte, original string, err error)
 }
 
 // Manager keeps what it subscribes to, the bases of the tuned service and
@@ -73,6 +74,8 @@ type Manager struct {
 	written map[string]map[string]storage.PrivateBase
 	waiting []waiting
 	changed chan struct{}
+	// The number of edits without a presentation, for the id of the next.
+	edits int
 }
 
 // Entry is an EntryPackage of the BALD (10.1.2, Table 10), as far as the
@@ -100,9 +103,12 @@ type service struct {
 	// The document to start from an interface or a past instant once its
 	// application runs.
 	startAt *documentStart
-	// The Last-Modified, in milliseconds, of each object of the carousel, by
-	// its Content-Location.
-	versions map[string]int64
+	// The digest of the original of the document each application opened, by
+	// appId, while it runs.
+	opened map[string]string
+	// The edit the formatter makes in the document of an application that is
+	// not running; the next commands wait for it.
+	edit *storedEdit
 }
 
 // The parameters of addApplication: the files the application starts with,
@@ -127,6 +133,16 @@ type documentStart struct {
 	documentID  string
 	interfaceID string
 	startTime   string
+}
+
+// An edit without a presentation: the document it changes and until when its
+// result is awaited.
+type storedEdit struct {
+	id       string
+	appID    string
+	original string
+	command  string
+	deadline time.Time
 }
 
 // A command and the instant it is for.
@@ -168,6 +184,9 @@ const (
 
 // The wait without a command ahead: the loop wakes on a change anyway.
 const idleWait = time.Hour
+
+// The wait for the result of an edit without a presentation.
+const storedEditWait = 5 * time.Second
 
 // New gives a Manager without anything received.
 func New(publisher Publisher, store Store, cacheReader CacheReader, reader Reader, origins proxy.Origins,
@@ -223,7 +242,7 @@ func (m *Manager) Receive(topic string, payload []byte) {
 		return
 	}
 	if serviceID, _, isObject := topics.ObjectEvent(topic); isObject {
-		m.receiveAvailable(serviceID, payload)
+		m.receiveAvailable(serviceID)
 		return
 	}
 	if doc, isDoc := topics.ParseDoc(topic); isDoc && doc.IsDocNodes() {
@@ -323,7 +342,7 @@ func (m *Manager) followTuning(ctx context.Context) {
 		removedBases: map[string]bool{},
 		removedApps:  map[string]bool{},
 		added:        map[string]addition{},
-		versions:     map[string]int64{},
+		opened:       map[string]string{},
 	}
 	if contextID != "" {
 		m.open.states[contextID] = stateActive

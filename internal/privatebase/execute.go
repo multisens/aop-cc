@@ -40,9 +40,20 @@ const (
 )
 
 // executeDue executes the commands whose instant arrived, in order, and
-// gives the instant of the next one.
+// gives the instant of the next one, or the deadline of the edit they wait
+// for.
 func (m *Manager) executeDue(ctx context.Context) time.Time {
-	for len(m.waiting) > 0 {
+	for {
+		if edit := m.open.edit; edit != nil {
+			if edit.deadline.After(m.now()) {
+				return edit.deadline
+			}
+			slog.Error("editing command without an answer of the formatter", "command", edit.command, "appId", edit.appID)
+			m.open.edit = nil
+		}
+		if len(m.waiting) == 0 {
+			return time.Time{}
+		}
 		first := m.waiting[0]
 		if first.at.After(m.now()) {
 			return first.at
@@ -57,7 +68,6 @@ func (m *Manager) executeDue(ctx context.Context) time.Time {
 			"baseId", first.command.Arguments[baseIDParameter])
 		m.write(ctx)
 	}
-	return time.Time{}
 }
 
 // Only the default base of the tuned service and the ones nested in it are
@@ -378,6 +388,13 @@ func (m *Manager) stopDocument(ctx context.Context, baseID string, command Comma
 
 // A command for the formatter: its parameters by name, but the base.
 func (m *Manager) editDocument(ctx context.Context, baseID string, command Command) error {
+	if !needsPresentation(command.Name) {
+		running, isRunning := m.running(ctx)
+		nestedID, app, found := m.application(ctx, baseID, command)
+		if found && (!isRunning || running.AppID != app.AppID) {
+			return m.editStored(ctx, nestedID, app, command)
+		}
+	}
 	running, err := m.runningIn(ctx, baseID, command)
 	if err != nil {
 		return err
@@ -385,8 +402,17 @@ func (m *Manager) editDocument(ctx context.Context, baseID string, command Comma
 	if running.AppType != nclAppType {
 		return errors.New("application running is not an NCL one")
 	}
+	m.publish(ctx, topics.DocEdit(running.ServiceContextID, running.AppID), messageOf(command, running.AppID))
+	return nil
+}
+
+func needsPresentation(name string) bool {
+	return slices.Contains([]string{startDocument, stopDocument, pauseDocument, resumeDocument}, name)
+}
+
+func messageOf(command Command, appID string) map[string]any {
 	message := map[string]any{"command": command.Name}
-	setPresent(message, documentIDParameter, documentOf(command, running.AppID))
+	setPresent(message, documentIDParameter, documentOf(command, appID))
 	for name, argument := range command.Arguments {
 		switch {
 		case name == documentIDParameter:
@@ -397,14 +423,14 @@ func (m *Manager) editDocument(ctx context.Context, baseID string, command Comma
 			message[name] = argument
 		}
 	}
-	m.publish(ctx, topics.DocEdit(running.ServiceContextID, running.AppID), message)
-	return nil
+	return message
 }
 
 // The formatter has the document of the application started by
 // startDocument: it starts again from the interface and the instant of the
 // command.
 func (m *Manager) receiveNodes(doc topics.DocTopic, payload []byte) {
+	m.followOpened(doc, len(payload) > 0)
 	start := m.open.startAt
 	if start == nil || len(payload) == 0 || doc.Service != m.open.contextID || doc.App != start.appID {
 		return
@@ -419,6 +445,31 @@ func (m *Manager) receiveNodes(doc topics.DocTopic, payload []byte) {
 		}
 		m.publish(context.Background(), topics.DocEdit(doc.Service, doc.App), message)
 	}
+}
+
+// The original an application opened is the one of the first inventory of
+// its nodes; it runs until the empty one. A document it replaces leaves the
+// base, as no event tells a new version by broadband.
+func (m *Manager) followOpened(doc topics.DocTopic, isRunning bool) {
+	if doc.Service != m.open.contextID {
+		return
+	}
+	if !isRunning {
+		delete(m.open.opened, doc.App)
+		return
+	}
+	baseID, app, found := m.find(m.open.contextID, doc.App)
+	if !found || m.open.opened[doc.App] != "" {
+		return
+	}
+	ctx := context.Background()
+	own, err := m.readDocument(ctx, baseID, app, app.EntryPoint)
+	if err != nil {
+		slog.Error("document of the running application not read", "appId", app.AppID, "error", err)
+		return
+	}
+	m.open.opened[app.AppID] = own.original
+	m.discardReplaced(ctx, baseID, []storage.PrivateApplication{app})
 }
 
 // The documentId for the formatter, which knows the id of the document only:

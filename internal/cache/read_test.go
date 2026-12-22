@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/multisens/aop-cc/internal/storage"
 )
 
 // A document of a private base and a file of a broadband server may have no
@@ -25,11 +27,11 @@ func TestProxyReadsWithoutLastModified(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetcher := NewProxyFetcher(base)
-	body, err := fetcher.Read(context.Background(), "http://ctx-a.apps.localhost:8080/main.ncl")
-	if err != nil || string(body) != "<ncl/>" {
-		t.Fatalf("read %q %v", body, err)
+	body, original, err := fetcher.Read(context.Background(), "http://ctx-a.apps.localhost:8080/main.ncl")
+	if err != nil || string(body) != "<ncl/>" || original != storage.DigestOf(body) {
+		t.Fatalf("read %q %q %v", body, original, err)
 	}
-	if _, err := fetcher.Read(context.Background(), "http://ctx-a.apps.localhost:8080/other.ncl"); err == nil {
+	if _, _, err := fetcher.Read(context.Background(), "http://ctx-a.apps.localhost:8080/other.ncl"); err == nil {
 		t.Fatal("absent file read")
 	}
 	if _, err := fetcher.Fetch(context.Background(), "http://ctx-a.apps.localhost:8080/main.ncl"); err == nil {
