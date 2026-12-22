@@ -1,6 +1,7 @@
 package privatebase
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -97,7 +98,9 @@ func (m *Manager) execute(ctx context.Context, command Command) error {
 		return m.addDocument(ctx, baseID, command)
 	case addApplication:
 		return m.addApplication(ctx, baseID, command)
-	case removeApplication, removeDocument:
+	case removeDocument:
+		return m.removeDocument(ctx, baseID, command)
+	case removeApplication:
 		return m.removeApplication(ctx, baseID, command)
 	case saveApplication, saveDocument:
 		return m.saveApplication(ctx, baseID, command)
@@ -261,6 +264,24 @@ func (m *Manager) removeApplication(ctx context.Context, baseID string, command 
 	return nil
 }
 
+// The document of an entry point is removed with its application, which has
+// no other (Table 5); one added as content leaves the base alone.
+func (m *Manager) removeDocument(ctx context.Context, baseID string, command Command) error {
+	if _, _, isApplication := m.application(ctx, baseID, command); isApplication {
+		return m.removeApplication(ctx, baseID, command)
+	}
+	count := len(m.open.documents)
+	m.forgetDocuments(func(document addedDocument) bool {
+		_, _, isOfApplication := m.find(baseID, document.appID)
+		isReached := isOfApplication || m.reaches(baseID, document.baseID)
+		return isReached && m.isDocument(ctx, document, command.Arguments[documentIDParameter])
+	})
+	if len(m.open.documents) == count {
+		return errors.New("document not in the private base")
+	}
+	return nil
+}
+
 // An application is stopped before it is persisted.
 func (m *Manager) saveApplication(ctx context.Context, baseID string, command Command) error {
 	nestedID, app, found := m.application(ctx, baseID, command)
@@ -329,11 +350,17 @@ func (m *Manager) startDocument(ctx context.Context, baseID string, command Comm
 
 // The document that stops ends its application (Table A.39, DESTROY).
 func (m *Manager) stopDocument(ctx context.Context, baseID string, command Command) error {
-	running, err := m.runningIn(ctx, baseID, command)
-	if err != nil {
-		return err
+	nestedID, app, found := m.application(ctx, baseID, command)
+	if !found {
+		return errors.New("document not in the private base")
 	}
-	m.requestApplication(ctx, topics.EndRequest(), running.AppID)
+	if !m.isEligible(nestedID) {
+		return errors.New("private base not active")
+	}
+	if running, isRunning := m.running(ctx); !isRunning || running.AppID != app.AppID {
+		return errors.New("document is not of the application running")
+	}
+	m.requestApplication(ctx, topics.EndRequest(), app.AppID)
 	return nil
 }
 
@@ -400,14 +427,17 @@ func setPresent(message map[string]any, name string, value string) {
 
 // The running application, when the command reaches it: its base is baseId
 // or nested in it, and is eligible, and documentId is not another
-// application of the bases.
+// application of the bases. The formatter refuses a documentId that is not
+// the id of its document.
 func (m *Manager) runningIn(ctx context.Context, baseID string, command Command) (storage.App, error) {
 	running, isRunning := m.running(ctx)
 	if !isRunning {
 		return storage.App{}, errors.New("no application running")
 	}
-	nestedID, app, found := m.application(ctx, baseID, command)
-	if !found || app.AppID != running.AppID {
+	documentID := command.Arguments[documentIDParameter]
+	_, _, isApplication := m.find(m.open.contextID, documentID)
+	nestedID, _, found := m.find(baseID, running.AppID)
+	if !found || documentID == "" || isApplication && documentID != running.AppID {
 		return storage.App{}, errors.New("document is not of the application running")
 	}
 	if !m.isEligible(nestedID) {
@@ -429,27 +459,17 @@ func (m *Manager) forgetDocuments(isGone func(addedDocument) bool) {
 	m.open.documents = slices.DeleteFunc(m.open.documents, isGone)
 }
 
-// The application of a command and its base: by applicationId or, being
-// both the @appId (Table A.39), by documentId; a documentId that is no
-// @appId is the id of the document running.
+// The application of a command and its base: by applicationId or by
+// documentId, which is its @appId (Table A.39) or the id of the NCL document
+// of its entry point.
 func (m *Manager) application(ctx context.Context, baseID string, command Command) (string,
 	storage.PrivateApplication, bool) {
-	appID := command.Arguments[applicationIDParameter]
-	if appID == "" {
-		appID = command.Arguments[documentIDParameter]
-	}
-	nestedID, app, found := m.find(baseID, appID)
-	if found || command.Arguments[documentIDParameter] == "" {
+	documentID := command.Arguments[documentIDParameter]
+	nestedID, app, found := m.find(baseID, cmp.Or(command.Arguments[applicationIDParameter], documentID))
+	if found || documentID == "" {
 		return nestedID, app, found
 	}
-	if _, _, isElsewhere := m.find(m.open.contextID, appID); isElsewhere {
-		return "", storage.PrivateApplication{}, false
-	}
-	running, isRunning := m.running(ctx)
-	if !isRunning {
-		return "", storage.PrivateApplication{}, false
-	}
-	return m.find(baseID, running.AppID)
+	return m.applicationOfDocument(ctx, baseID, documentID)
 }
 
 func (m *Manager) find(baseID string, appID string) (string, storage.PrivateApplication, bool) {

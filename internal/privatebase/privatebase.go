@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/multisens/aop-cc/internal/cache"
+	"github.com/multisens/aop-cc/internal/proxy"
 	"github.com/multisens/aop-cc/internal/storage"
 	"github.com/multisens/aop-cc/internal/topics"
 )
@@ -45,12 +46,19 @@ type CacheReader interface {
 	State(ctx context.Context, appContextID string) (cache.State, error)
 }
 
+// Fetcher gets a file from the object proxy, by the URL of its origin.
+type Fetcher interface {
+	Fetch(ctx context.Context, url string) (storage.CachedFile, error)
+}
+
 // Manager keeps what it subscribes to, the bases of the tuned service and
 // the commands waiting for their instant.
 type Manager struct {
 	publisher Publisher
 	store     Store
 	cache     CacheReader
+	fetcher   Fetcher
+	origins   proxy.Origins
 	quota     storage.Quota
 	now       func() time.Time
 	mu        sync.Mutex
@@ -160,12 +168,14 @@ const (
 const idleWait = time.Hour
 
 // New gives a Manager without anything received.
-func New(publisher Publisher, store Store, cacheReader CacheReader, quota storage.Quota,
-	now func() time.Time) *Manager {
+func New(publisher Publisher, store Store, cacheReader CacheReader, fetcher Fetcher, origins proxy.Origins,
+	quota storage.Quota, now func() time.Time) *Manager {
 	return &Manager{
 		publisher: publisher,
 		store:     store,
 		cache:     cacheReader,
+		fetcher:   fetcher,
+		origins:   origins,
 		quota:     quota,
 		now:       now,
 		contexts:  map[int]map[int]string{},

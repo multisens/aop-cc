@@ -67,7 +67,8 @@ func main() {
 		slog.Error("total of the memory not written", "error", err)
 		os.Exit(1)
 	}
-	contextCache := cache.New(store, cache.NewProxyFetcher(proxyBase), quota, time.Now)
+	proxyFetcher := cache.NewProxyFetcher(proxyBase)
+	contextCache := cache.New(store, proxyFetcher, quota, time.Now)
 	cacheServer, err := listen(settings.CachePort, contextCache.Handler())
 	if err != nil {
 		slog.Error("application context cache not started", "error", err)
@@ -101,7 +102,7 @@ func main() {
 	for _, filter := range capabilities.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: platformCapabilities.Receive})
 	}
-	privateBaseManager := privatebase.New(client, store, cacheClient, quota, time.Now)
+	privateBaseManager := privatebase.New(client, store, cacheClient, proxyFetcher, origins, quota, time.Now)
 	for _, filter := range privatebase.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: privateBaseManager.Receive})
 	}

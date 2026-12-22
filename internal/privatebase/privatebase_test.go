@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/multisens/aop-cc/internal/cache"
+	"github.com/multisens/aop-cc/internal/proxy"
 	"github.com/multisens/aop-cc/internal/storage"
 	"github.com/multisens/aop-cc/internal/topics"
 )
@@ -30,7 +31,12 @@ type fakeCache struct {
 	states map[string]cache.State
 }
 
+type fakeFetcher map[string]string
+
+var testOrigins = proxy.Origins{AppsDomain: "apps.localhost", PublicPort: 8080}
+
 type fixture struct {
+	files     fakeFetcher
 	manager   *Manager
 	publisher *fakePublisher
 	store     *fakeStore
@@ -122,12 +128,13 @@ func (c *fakeCache) State(ctx context.Context, appContextID string) (cache.State
 func newTuned(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{
+		files:     fakeFetcher{},
 		publisher: &fakePublisher{},
 		store:     &fakeStore{bases: map[string]map[string]storage.PrivateBase{}, documents: map[string]storage.EditedDocument{}},
 		cache:     &fakeCache{states: map[string]cache.State{}},
 		clock:     t0,
 	}
-	f.manager = New(f.publisher, f.store, f.cache, storage.Quota{}, func() time.Time { return f.clock })
+	f.manager = New(f.publisher, f.store, f.cache, f.files, testOrigins, storage.Quota{}, func() time.Time { return f.clock })
 	slt := fmt.Sprintf(`{"Service":[{"serviceId":%d,"globalServiceId":"%s"},{"serviceId":%d,"globalServiceId":"%s"}]}`,
 		serviceID, scid, otherID, otherScid)
 	f.manager.Receive(topics.LLS(10, topics.SLT), []byte(slt))
@@ -261,6 +268,59 @@ func TestAddedDocumentIsAFileOfTheApplication(t *testing.T) {
 	}
 }
 
+func (f fakeFetcher) Fetch(ctx context.Context, url string) (storage.CachedFile, error) {
+	body, found := f[url]
+	if !found {
+		return storage.CachedFile{}, fmt.Errorf("GET %s: 404", url)
+	}
+	return storage.CachedFile{Body: []byte(body)}, nil
+}
+
+// A.3.22.2, Table A.38: removeDocument removes the document it names, and
+// the application only by its entry point.
+func TestDocumentIsKnownByTheIdOfItsNcl(t *testing.T) {
+	const comment = `<?xml version="1.0" encoding="UTF-8"?><!-- c -->`
+	broadcast := func(f *fixture) {
+		origin := testOrigins.ContextOrigin(contextA)
+		f.files[origin+"/main.ncl"] = comment + `<ncl id="poll"><body id="b"/></ncl>`
+		f.files[origin+"/result.ncl"] = comment + `<ncl id="result"/>`
+	}
+	broadband := func(f *fixture) {
+		f.bald(serviceID, fmt.Sprintf(`{"appId":"%s","appContextId":"%s","bbandEntryPointUrl":"https://tv.example/a/main.ncl"}`,
+			appA, contextA))
+		origin := testOrigins.BroadbandOrigin(contextA)
+		f.files[origin+"/a/main.ncl"] = `<ncl id="poll"/>`
+		f.files[origin+"/a/result.ncl"] = `<ncl id="result"/>`
+	}
+	end := request(topics.EndRequest(), appA)
+	for name, deliver := range map[string]func(*fixture){"broadcast": broadcast, "broadband": broadband} {
+		for _, baseID := range []string{scid, contextA} {
+			f := newTuned(t)
+			deliver(f)
+			f.run(appA)
+			f.command(fmt.Sprintf(`addDocument (%s, "result.ncl")`, baseID))
+			files := func() int { return len(f.store.bases[scid][contextA].Applications[0].Files) }
+			for _, text := range []string{"removeDocument (%s, other)", "stopDocument (%s, other)", "stopDocument (%s, result)",
+				"saveDocument (%s, other, null)"} {
+				if got := f.command(fmt.Sprintf(text, baseID)); len(got) != 0 || files() != 1 {
+					t.Errorf("%s: "+text+" published %v, %d files", name, baseID, got, files())
+				}
+			}
+			f.command(fmt.Sprintf("removeDocument (%s, result)", baseID))
+			if files() != 0 {
+				t.Errorf("%s: the document is in base %s after its removal", name, baseID)
+			}
+			if got := f.command(fmt.Sprintf("stopDocument (%s, poll)", baseID)); !slices.Equal(got, []string{end}) {
+				t.Errorf("%s: stopDocument published %v", name, got)
+			}
+			f.command(fmt.Sprintf("removeDocument (%s, poll)", baseID))
+			if apps := f.apps(scid, contextA); len(apps) != 0 {
+				t.Errorf("%s: applications %v after the removal of the entry point", name, apps)
+			}
+		}
+	}
+}
+
 func isRequest(message string) bool {
 	return strings.HasPrefix(message, topics.StartRequest()) || strings.HasPrefix(message, topics.EndRequest())
 }
@@ -336,7 +396,7 @@ func TestBasesOfAPreviousRunAreClosed(t *testing.T) {
 		contextB: {State: stateOpen, Applications: []storage.PrivateApplication{{AppID: appB, EntryPoint: "x"}}},
 	}}, persisted: []string{contextA}}
 	f := &fixture{publisher: &fakePublisher{}, store: store, cache: &fakeCache{}, clock: t0}
-	f.manager = New(f.publisher, store, f.cache, storage.Quota{}, func() time.Time { return f.clock })
+	f.manager = New(f.publisher, store, f.cache, f.files, testOrigins, storage.Quota{}, func() time.Time { return f.clock })
 	f.manager.load(context.Background())
 	f.step()
 	if f.state(scid) != stateClosed || f.state(contextA) != stateClosed || f.state(contextB) != "" {
