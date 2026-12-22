@@ -23,6 +23,12 @@ const (
 	storedRemove    = "STORED_REMOVE"
 )
 
+// The states of a private base (7.11, Table 5) with applications launched.
+const (
+	baseOpen   = "open"
+	baseActive = "active"
+)
+
 // Values of the application state event.
 const (
 	stateStarted = "started"
@@ -39,7 +45,7 @@ const (
 // service of the application.
 const playerServiceParameter = "service_id"
 
-// While a STORED_AUTOSTART waits, the cache is asked again at this period.
+// While a stored application waits, the cache is asked again at this period.
 const storedRecheck = time.Second
 
 // apply brings the graphics layer to what the BALD of the tuned service
@@ -53,7 +59,7 @@ func (m *Manager) apply(ctx context.Context) time.Time {
 	m.launchPending(ctx)
 	m.publishPresent(ctx, entries)
 	next := m.nextValidityInstant(now)
-	if m.pending != nil && m.pending.code() == storedAutostart {
+	if m.pending != nil && m.pending.isStored() {
 		recheck := now.Add(storedRecheck)
 		if next.IsZero() || recheck.Before(next) {
 			next = recheck
@@ -72,7 +78,7 @@ func (m *Manager) signaled(now time.Time) []Entry {
 	entries := []Entry{}
 	for _, entry := range m.balds[*m.tuned] {
 		knownType := entry.AppType == html5AppType || entry.AppType == nclAppType
-		if !knownType || !entry.inWindow(now) {
+		if !knownType || !entry.inWindow(now) || m.removed[entry.AppID] {
 			continue
 		}
 		entries = append(entries, entry)
@@ -81,7 +87,8 @@ func (m *Manager) signaled(now time.Time) []Entry {
 }
 
 // The running application ends when its service is left, when its entry is gone
-// from the BALD or when its code interrupts it (10.1).
+// from the BALD, when its code interrupts it (10.1) or when its private base
+// is no longer active (A.3.22.2).
 func (m *Manager) applyRunning(ctx context.Context, entries []Entry) {
 	if m.running == nil {
 		return
@@ -101,11 +108,19 @@ func (m *Manager) applyRunning(ctx context.Context, entries []Entry) {
 		m.end(ctx)
 		return
 	}
-	switch entry.code() {
-	case destroy, kill, storedRemove:
+	if entry.interrupts() {
 		slog.Info("application ended by its controlCode", "appId", entry.AppID, "controlCode", entry.code())
 		m.end(ctx)
-	default:
+		return
+	}
+	bases, err := m.store.PrivateBases(ctx, serviceContextID)
+	if err != nil {
+		slog.Error("private bases not read", "serviceContextId", serviceContextID, "error", err)
+		return
+	}
+	if !isEligible(bases, serviceContextID, entry.AppContextID) {
+		slog.Info("application ended: its private base is not active", "appId", entry.AppID)
+		m.end(ctx)
 	}
 }
 
@@ -129,10 +144,11 @@ func (m *Manager) choosePending(entries []Entry) {
 	m.codes = codes
 }
 
-// The pending launch starts once the service context is known (the SLT);
-// an AUTOSTART by broadcast, once its entry point is available in the
-// carousel; a STORED_AUTOSTART, once the cache has it complete (ABNT NBR
-// 25608, 10.1).
+// The pending launch starts once the service context is known (the SLT),
+// its private base is active and has the minimum resources of the
+// application (7.11); a stored application, once the cache has it complete;
+// another one by broadcast, once its entry point is available in the
+// carousel (10.1).
 func (m *Manager) launchPending(ctx context.Context) {
 	if m.pending == nil {
 		return
@@ -148,7 +164,16 @@ func (m *Manager) launchPending(ctx context.Context) {
 		m.pending = nil
 		return
 	}
-	if entry.code() == storedAutostart {
+	bases, err := m.store.PrivateBases(ctx, serviceContextID)
+	if err != nil {
+		slog.Error("private bases not read", "serviceContextId", serviceContextID, "error", err)
+		return
+	}
+	if !isEligible(bases, serviceContextID, entry.AppContextID) ||
+		!hasMinResources(bases[entry.AppContextID], entry.AppID) {
+		return
+	}
+	if entry.isStored() {
 		complete, err := m.completion.Complete(ctx, entry.AppContextID)
 		if err != nil {
 			slog.Error("cache not asked for a stored application", "appId", entry.AppID, "error", err)
@@ -338,6 +363,41 @@ func (e Entry) code() string {
 		return autostart
 	}
 	return e.ControlCode
+}
+
+func (e Entry) isStored() bool {
+	return e.code() == storedAutostart || e.code() == storedPresent
+}
+
+// The codes that interrupt the application (10.1).
+func (e Entry) interrupts() bool {
+	return e.code() == destroy || e.code() == kill || e.code() == storedRemove
+}
+
+// The applications of an active base are launched, and those of an open one
+// nested in the active default base.
+func isEligible(bases map[string]storage.PrivateBase, defaultID string, baseID string) bool {
+	state := bases[baseID].State
+	return state == baseActive || state == baseOpen && bases[defaultID].State == baseActive
+}
+
+// Every file of minResources is stored whole.
+func hasMinResources(base storage.PrivateBase, appID string) bool {
+	for _, app := range base.Applications {
+		if app.AppID != appID {
+			continue
+		}
+		stored := map[string]bool{}
+		for _, file := range app.Files {
+			stored[file.URI] = file.Completion == 1
+		}
+		for _, uri := range app.MinResources {
+			if !stored[uri] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // validFrom inclusive, validUntil exclusive.

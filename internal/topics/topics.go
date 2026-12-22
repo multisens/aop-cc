@@ -40,10 +40,14 @@ const (
 	remoteEffectsBase = remoteDevicesBase + "/sensory-effect"
 	effectsBase       = "aop/sensory-effect-manager/renderers"
 	localEffectsBase  = "aop/sensory-effect-renderers"
+	privateBaseBase   = "aop/private-base-manager"
+	editingEventTopic = "video/event"
 	docLevel          = "doc"
 	docNodesLeaf      = "nodes"
 	docDevicesLevel   = "devices"
 	docEffectsLeaf    = "effects"
+	docEditLeaf       = "edit"
+	docEditResultLeaf = "result"
 	actionLeaf        = "actionNotification"
 	valueLeaf         = "value"
 	reportLeaf        = "eventNotification"
@@ -260,6 +264,29 @@ func EndRequest() string {
 	return lifecycleBase + "/end-request"
 }
 
+// StartRequest is the request to start an application of the tuned service.
+func StartRequest() string {
+	return lifecycleBase + "/start-request"
+}
+
+// PrivateBases is the notice that the private bases of a DTV service context
+// changed in storage.
+func PrivateBases() string {
+	return privateBaseBase + "/bases"
+}
+
+// PrivateBaseApplication is the notice that an editing command added an
+// application to a private base or removed it.
+func PrivateBaseApplication() string {
+	return privateBaseBase + "/application"
+}
+
+// EditingEvent is an editing command of the DASH stream of the tuned
+// service (ABNT NBR 25608, A.3.22.2), as the player received it.
+func EditingEvent() string {
+	return editingEventTopic
+}
+
 // Scan is <tl>/scan.
 func Scan() string {
 	return tlBase + "/scan"
@@ -473,6 +500,24 @@ func (t DocTopic) IsValue() bool {
 // document of the application (A.3.20.3).
 func DocDevices(service string, app string, deviceClass string) string {
 	return docPrefix(service, app) + "/" + docDevicesLevel + "/" + deviceClass
+}
+
+// DocEdit is an editing command for the document of the application.
+func DocEdit(service string, app string) string {
+	return docPrefix(service, app) + "/" + docEditLeaf
+}
+
+// DocEditResultFilter is the subscription filter of the result of each
+// editing command of every NCL application, published by the Ginga-NCL
+// engine.
+func DocEditResultFilter() string {
+	return "aop/+/+/" + docLevel + "/" + docEditLeaf + "/" + docEditResultLeaf
+}
+
+// IsEditResult tells the result of an editing command from the other
+// levels.
+func (t DocTopic) IsEditResult() bool {
+	return len(t.Levels) == 2 && t.Levels[0] == docEditLeaf && t.Levels[1] == docEditResultLeaf
 }
 
 // DocReport is the report of a transition of an event of the node at the

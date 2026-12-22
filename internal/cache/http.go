@@ -28,18 +28,20 @@ type ProxyFetcher struct {
 	http *http.Client
 }
 
-// The answer of GET /app/{appContextId}.
-type contextState struct {
+// State is the answer of GET /app/{appContextId}: the paths in the cache
+// and those of the S-TSID and of the entry packages not in it; complete with
+// none missing.
+type State struct {
 	Complete bool     `json:"complete"`
 	Files    []string `json:"files"`
+	Missing  []string `json:"missing"`
 }
 
 const requestTimeout = 5 * time.Second
 
 // Handler serves GET /app/{appContextId}/{path}, a file with the
 // Content-Type and the Last-Modified it was stored with, and
-// GET /app/{appContextId}, { complete, files }; 404 for what is not in the
-// cache.
+// GET /app/{appContextId}, a State; 404 for what is not in the cache.
 func (c *Cache) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/{appContextId}/{path...}", c.serveFile)
@@ -73,19 +75,25 @@ func (c *Client) File(ctx context.Context, appContextID string, location string)
 
 // Complete is the complete of GET /app/{appContextId}.
 func (c *Client) Complete(ctx context.Context, appContextID string) (bool, error) {
+	state, err := c.State(ctx, appContextID)
+	return state.Complete, err
+}
+
+// State reads GET /app/{appContextId}.
+func (c *Client) State(ctx context.Context, appContextID string) (State, error) {
 	response, err := c.get(ctx, c.base.JoinPath("app", appContextID).String())
 	if err != nil {
-		return false, err
+		return State{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("GET /app/%s: %d", appContextID, response.StatusCode)
+		return State{}, fmt.Errorf("GET /app/%s: %d", appContextID, response.StatusCode)
 	}
-	var state contextState
+	var state State
 	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {
-		return false, err
+		return State{}, err
 	}
-	return state.Complete, nil
+	return state, nil
 }
 
 // NewProxyFetcher gives a ProxyFetcher of the object proxy at base.
@@ -138,13 +146,13 @@ func (c *Cache) serveFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Cache) serveContext(w http.ResponseWriter, r *http.Request) {
-	complete, files, err := c.Complete(r.Context(), r.PathValue("appContextId"))
+	state, err := c.State(r.Context(), r.PathValue("appContextId"))
 	if err != nil {
 		slog.Error("cache state not read", "appContextId", r.PathValue("appContextId"), "error", err)
 		http.Error(w, "cache not read", http.StatusInternalServerError)
 		return
 	}
-	body, err := json.Marshal(contextState{Complete: complete, Files: files})
+	body, err := json.Marshal(state)
 	if err != nil {
 		http.Error(w, "cache state not encoded", http.StatusInternalServerError)
 		return

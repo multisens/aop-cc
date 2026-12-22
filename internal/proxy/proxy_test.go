@@ -41,13 +41,17 @@ type recordedEvent struct {
 }
 
 type fixture struct {
-	origin  *fakeOrigin
-	events  *fakeEvents
-	url     string
-	proxy   *Proxy
-	cache   *fakeCache
-	instant time.Time
+	origin *fakeOrigin
+	events *fakeEvents
+	url    string
+	proxy  *Proxy
+	cache  *fakeCache
+	// Edited documents by appContextId + " " + appId.
+	documents fakeDocuments
+	instant   time.Time
 }
+
+type fakeDocuments map[string]string
 
 // Files by appContextId + " " + location.
 type fakeCache struct {
@@ -145,6 +149,12 @@ func (o *fakeOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (d fakeDocuments) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (
+	storage.EditedDocument, bool, error) {
+	document, found := d[appContextID+" "+appID]
+	return storage.EditedDocument{Document: document}, found, nil
+}
+
 func (o *fakeOrigin) count(path string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -191,9 +201,10 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(server.Close)
 	f := &fixture{origin: side, events: &fakeEvents{}, url: server.URL, instant: epoch.Add(7500 * time.Millisecond)}
 	origins := Origins{AppsDomain: appsDomain, PublicPort: publicPort}
+	f.documents = fakeDocuments{}
 	f.cache = &fakeCache{files: map[string]storage.CachedFile{}}
 	player := &url.URL{Scheme: "http", Host: strings.TrimPrefix(server.URL, "http://"), Path: "/web/"}
-	f.proxy = New(origin.New(), func() time.Time { return f.instant }, f.events, origins, f.cache, player)
+	f.proxy = New(origin.New(), func() time.Time { return f.instant }, f.events, origins, f.cache, f.documents, player)
 	return f
 }
 
@@ -762,5 +773,34 @@ func TestBroadbandHeadCountsTheBridge(t *testing.T) {
 		head.Header().Get("Content-Length") != strconv.Itoa(page.Body.Len()) {
 		t.Fatalf("HEAD: %d, Content-Length %q, body of GET %d", head.Code, head.Header().Get("Content-Length"),
 			page.Body.Len())
+	}
+}
+
+func TestEntryPointOfAnEditedNclApplicationIsTheDocumentOfItsBase(t *testing.T) {
+	f := setup(t)
+	f.arm(epoch)
+	bald := fmt.Sprintf(`{"EntryPackage":[{"appId":"n","appContextId":"%s","appType":"TV30-Ginga-NCL",`+
+		`"bcastEntryPointUrl":"aviso.txt","bbandEntryPointUrl":"%s/web/main.ncl"},`+
+		`{"appId":"h","appContextId":"%s","appType":"TV30-Ginga-HTML5","bcastEntryPointUrl":"nota.txt"}]}`,
+		contextA, f.url, contextA)
+	f.proxy.Receive("tlm/sls/1002/bald", []byte(bald))
+	original := f.getApp(contextA, "/aviso.txt").Body.String()
+	f.documents[contextA+" n"] = "<ncl/>"
+	f.documents[contextA+" h"] = "<html/>"
+	for _, page := range []*httptest.ResponseRecorder{
+		f.getApp(contextA, "/aviso.txt"),
+		f.getBroadband(contextA, "/web/main.ncl"),
+	} {
+		if page.Code != http.StatusOK || page.Body.String() != "<ncl/>" ||
+			page.Header().Get("Content-Type") != "application/x-ncl+xml" {
+			t.Fatalf("edited document: %d %q %q", page.Code, page.Body.String(), page.Header().Get("Content-Type"))
+		}
+	}
+	if other := f.getApp(contextA, "/nota.txt"); other.Body.String() == "<html/>" {
+		t.Fatal("document of an HTML5 application served")
+	}
+	delete(f.documents, contextA+" n")
+	if again := f.getApp(contextA, "/aviso.txt"); again.Body.String() != original {
+		t.Fatalf("original: %q", again.Body.String())
 	}
 }

@@ -31,6 +31,7 @@ type fakeCompletion struct {
 type fakeStore struct {
 	origins map[string]string
 	current *storage.App
+	bases   map[string]storage.PrivateBase
 }
 
 const (
@@ -88,12 +89,26 @@ func (s *fakeStore) ClearCurrentApp(ctx context.Context) error {
 	return nil
 }
 
+func (s *fakeStore) PrivateBases(ctx context.Context, serviceContextID string) (map[string]storage.PrivateBase,
+	error) {
+	return s.bases, nil
+}
+
+// The default base active and the one of context A open, with what the
+// applications have.
+func basesOf(defaultState string, nestedState string, apps ...storage.PrivateApplication) map[string]storage.PrivateBase {
+	return map[string]storage.PrivateBase{
+		scid:     {State: defaultState},
+		contextA: {State: nestedState, Applications: apps},
+	}
+}
+
 // A manager with the SLT of the service and the service tuned; clock is
 // what the manager reads as now.
 func newTuned(t *testing.T, clock *time.Time) (*Manager, *fakePublisher, *fakeStore) {
 	t.Helper()
 	publisher := &fakePublisher{}
-	store := &fakeStore{origins: map[string]string{}}
+	store := &fakeStore{origins: map[string]string{}, bases: basesOf("active", "open")}
 	manager := New(publisher, store, completion, testOrigins, func() time.Time { return *clock })
 	slt := fmt.Sprintf(`{"Service":[{"serviceId":%d,"globalServiceId":"%s"}]}`, serviceID, scid)
 	manager.Receive(topics.LLS(bsid, topics.SLT), []byte(slt))
@@ -437,6 +452,100 @@ func TestBroadbandLaunchKeepsPathQueryAndFragment(t *testing.T) {
 	manager.step()
 	want := testOrigins.BroadbandOrigin(contextA) + "/a%20b/index.html?lang=pt#start"
 	if publisher.graphics() != want {
+		t.Fatalf("graphics %q", publisher.graphics())
+	}
+}
+
+func TestStartRequestLaunchesAPresentApplication(t *testing.T) {
+	clock := t0
+	manager, publisher, _ := newTuned(t, &clock)
+	receiveBald(manager, broadband(appA, `"controlCode":"PRESENT"`), broadband(appB, `"controlCode":"KILL"`))
+	manager.step()
+	request := func(context string, appID string) {
+		payload := fmt.Sprintf(`{"serviceContextId":"%s","appId":"%s"}`, context, appID)
+		manager.Receive(topics.StartRequest(), []byte(payload))
+		manager.step()
+	}
+	request("urn:tv30:service:other", appA)
+	request(scid, appB)
+	if len(publisher.states()) != 0 {
+		t.Fatalf("states %v", publisher.states())
+	}
+	request(scid, appA)
+	if publisher.graphics() != urlOf(appA) {
+		t.Fatalf("graphics %q", publisher.graphics())
+	}
+}
+
+func TestApplicationOfABaseNotActiveDoesNotRun(t *testing.T) {
+	for _, bases := range []map[string]storage.PrivateBase{
+		{},
+		basesOf("inactive", "open"),
+		basesOf("active", "inactive"),
+		basesOf("active", "closed"),
+	} {
+		clock := t0
+		manager, publisher, store := newTuned(t, &clock)
+		store.bases = bases
+		receiveBald(manager, broadband(appA, ""))
+		manager.step()
+		if len(publisher.states()) != 0 {
+			t.Fatalf("%v: states %v", bases, publisher.states())
+		}
+		store.bases = basesOf("inactive", "active")
+		manager.Receive(topics.PrivateBases(), []byte(`{"serviceContextId":"`+scid+`"}`))
+		manager.step()
+		if publisher.graphics() != urlOf(appA) {
+			t.Fatalf("%v: graphics %q", bases, publisher.graphics())
+		}
+		store.bases = basesOf("inactive", "inactive")
+		manager.step()
+		if publisher.graphics() != "" {
+			t.Fatalf("%v: still running", bases)
+		}
+	}
+}
+
+func TestLaunchWaitsForTheMinimumResources(t *testing.T) {
+	clock := t0
+	manager, publisher, store := newTuned(t, &clock)
+	app := storage.PrivateApplication{AppID: appA, MinResources: []string{"a.txt"},
+		Files: []storage.PrivateFile{{URI: "a.txt"}}}
+	store.bases = basesOf("active", "open", app)
+	receiveBald(manager, broadband(appA, ""))
+	manager.step()
+	if len(publisher.states()) != 0 {
+		t.Fatalf("states %v", publisher.states())
+	}
+	app.Files = []storage.PrivateFile{{URI: "a.txt", Completion: 1}}
+	store.bases = basesOf("active", "open", app)
+	manager.step()
+	if publisher.graphics() != urlOf(appA) {
+		t.Fatalf("graphics %q", publisher.graphics())
+	}
+}
+
+func TestApplicationRemovedFromTheBaseEndsAndComesBackOnlyByRequest(t *testing.T) {
+	clock := t0
+	manager, publisher, _ := newTuned(t, &clock)
+	receiveBald(manager, broadband(appA, ""))
+	manager.step()
+	change := func(kind string) {
+		payload := fmt.Sprintf(`{"serviceContextId":"%s","appId":"%s","change":"%s","stored":false}`, scid, appA, kind)
+		manager.Receive(topics.PrivateBaseApplication(), []byte(payload))
+		manager.step()
+	}
+	change("removed")
+	if publisher.graphics() != "" {
+		t.Fatalf("graphics %q", publisher.graphics())
+	}
+	change("added")
+	if publisher.graphics() != "" {
+		t.Fatalf("launched by addApplication alone: %q", publisher.graphics())
+	}
+	manager.Receive(topics.StartRequest(), []byte(fmt.Sprintf(`{"serviceContextId":"%s","appId":"%s"}`, scid, appA)))
+	manager.step()
+	if publisher.graphics() != urlOf(appA) {
 		t.Fatalf("graphics %q", publisher.graphics())
 	}
 }

@@ -1,6 +1,7 @@
 // Package lifecycle is aop-application-lifecycle-manager (ABNT NBR 25608,
 // Section 6): it follows the BALD of the tuned service and, by the
-// @controlCode of each application (10.1), decides which broadcaster
+// @controlCode of each application (10.1) and the state of its private base
+// (7.11), decides which broadcaster
 // application runs in the graphics layer in place of the Bootstrap
 // Application, registers its origin as associated and publishes its state.
 package lifecycle
@@ -30,6 +31,7 @@ type Store interface {
 	OriginsClear(ctx context.Context) error
 	CurrentApp(ctx context.Context, app storage.App) error
 	ClearCurrentApp(ctx context.Context) error
+	PrivateBases(ctx context.Context, serviceContextID string) (map[string]storage.PrivateBase, error)
 }
 
 // Completion says whether the Application Context Cache has every object of
@@ -55,6 +57,9 @@ type Manager struct {
 	// waiting and the application running.
 	available map[string]bool
 	codes     map[string]string
+	// By appId, the applications the editing commands removed from their
+	// private base, until the next BALD.
+	removed   map[string]bool
 	pending   *Entry
 	running   *Application
 	published published
@@ -111,9 +116,15 @@ type wireObjectEvent struct {
 	ContentLocation string `json:"contentLocation"`
 }
 
-type wireEndRequest struct {
+type wireRequest struct {
 	ServiceContextID string `json:"serviceContextId"`
 	AppID            string `json:"appId"`
+}
+
+type wireApplicationChange struct {
+	ServiceContextID string `json:"serviceContextId"`
+	AppID            string `json:"appId"`
+	Change           string `json:"change"`
 }
 
 type wireState struct {
@@ -138,6 +149,8 @@ type presentList struct {
 // anyway.
 const idleWait = time.Hour
 
+const changeRemoved = "removed"
+
 // New gives a Manager without anything received.
 func New(publisher Publisher, store Store, completion Completion, origins proxy.Origins,
 	now func() time.Time) *Manager {
@@ -151,6 +164,7 @@ func New(publisher Publisher, store Store, completion Completion, origins proxy.
 		balds:      map[int][]Entry{},
 		available:  map[string]bool{},
 		codes:      map[string]string{},
+		removed:    map[string]bool{},
 		changed:    make(chan struct{}, 1),
 	}
 }
@@ -164,6 +178,9 @@ func Filters() []string {
 		topics.ObjectFilter(topics.ObjectAvailable),
 		topics.ObjectFilter(topics.ObjectExpired),
 		topics.EndRequest(),
+		topics.StartRequest(),
+		topics.PrivateBases(),
+		topics.PrivateBaseApplication(),
 	}
 }
 
@@ -177,9 +194,19 @@ func (m *Manager) Receive(topic string, payload []byte) {
 		m.receiveTuning(payload)
 		return
 	}
-	if topic == topics.EndRequest() {
+	switch topic {
+	case topics.EndRequest():
 		m.receiveEndRequest(payload)
 		return
+	case topics.StartRequest():
+		m.receiveStartRequest(payload)
+		return
+	case topics.PrivateBaseApplication():
+		m.receiveApplicationChange(payload)
+		return
+	case topics.PrivateBases():
+		return
+	default:
 	}
 	if bsid, table, isLls := topics.LLSTable(topic); isLls && table == topics.SLT {
 		m.receiveSlt(bsid, payload)
@@ -250,6 +277,7 @@ func (m *Manager) receiveTuning(payload []byte) {
 	m.tuned = serviceID
 	m.available = map[string]bool{}
 	m.codes = map[string]string{}
+	m.removed = map[string]bool{}
 	m.pending = nil
 }
 
@@ -274,6 +302,9 @@ func (m *Manager) receiveSlt(bsid int, payload []byte) {
 }
 
 func (m *Manager) receiveBald(serviceID int, payload []byte) {
+	if m.tuned != nil && *m.tuned == serviceID {
+		m.removed = map[string]bool{}
+	}
 	if len(payload) == 0 {
 		delete(m.balds, serviceID)
 		return
@@ -307,10 +338,10 @@ func (m *Manager) receiveObjectEvent(serviceID int, event string, payload []byte
 	}
 }
 
-// The application ended by the viewer is not launched again while its code
+// The application ended on request is not launched again while its code
 // stays the same.
 func (m *Manager) receiveEndRequest(payload []byte) {
-	var wire wireEndRequest
+	var wire wireRequest
 	if err := json.Unmarshal(payload, &wire); err != nil {
 		slog.Error("end request does not decode", "error", err)
 		return
@@ -319,8 +350,66 @@ func (m *Manager) receiveEndRequest(payload []byte) {
 		slog.Info("end request ignored: not the running application", "appId", wire.AppID)
 		return
 	}
-	slog.Info("application ended by the viewer", "appId", wire.AppID)
+	slog.Info("application ended on request", "appId", wire.AppID)
 	m.end(context.Background())
+}
+
+// The application requested waits for what a launch by the BALD waits for,
+// in place of any other waiting.
+func (m *Manager) receiveStartRequest(payload []byte) {
+	var wire wireRequest
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		slog.Error("start request does not decode", "error", err)
+		return
+	}
+	if !m.isTuned(wire.ServiceContextID) {
+		slog.Info("start request ignored: not of the tuned service", "appId", wire.AppID)
+		return
+	}
+	entry, found := find(m.signaled(m.now()), wire.AppID)
+	if !found || entry.interrupts() {
+		slog.Info("start request ignored: not an application available", "appId", wire.AppID)
+		return
+	}
+	if m.running != nil && m.running.AppID == wire.AppID {
+		slog.Info("start request ignored: application running", "appId", wire.AppID)
+		return
+	}
+	m.codes[entry.AppID] = entry.code()
+	m.pending = &entry
+	slog.Info("application requested; launch pending", "appId", entry.AppID)
+}
+
+// An application removed from its private base counts as not signaled; one
+// added is not launched by its code, only by request.
+func (m *Manager) receiveApplicationChange(payload []byte) {
+	var wire wireApplicationChange
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		slog.Error("change of a private base does not decode", "error", err)
+		return
+	}
+	if !m.isTuned(wire.ServiceContextID) {
+		return
+	}
+	if wire.Change == changeRemoved {
+		m.removed[wire.AppID] = true
+		return
+	}
+	if !m.removed[wire.AppID] {
+		return
+	}
+	delete(m.removed, wire.AppID)
+	if entry, found := find(m.signaled(m.now()), wire.AppID); found {
+		m.codes[entry.AppID] = entry.code()
+	}
+}
+
+func (m *Manager) isTuned(serviceContextID string) bool {
+	if m.tuned == nil {
+		return false
+	}
+	tuned, known := m.serviceContext(*m.tuned)
+	return known && tuned == serviceContextID
 }
 
 // The globalServiceId of a serviceId, by any SLT.

@@ -51,12 +51,12 @@ const (
 var t0 = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 
 func (s *fakeStore) CachePut(ctx context.Context, appContextID string, serviceContextID string, path string,
-	file storage.CachedFile, now time.Time, quota storage.Quota) (bool, []string, error) {
+	file storage.CachedFile, now time.Time, quota storage.Quota) (bool, storage.Evicted, error) {
 	if s.refuse {
-		return false, nil, nil
+		return false, storage.Evicted{}, nil
 	}
 	s.files[appContextID+" "+path] = file
-	return true, nil, nil
+	return true, storage.Evicted{}, nil
 }
 
 func (s *fakeStore) CacheTouch(ctx context.Context, appContextID string, now time.Time) error {
@@ -256,5 +256,51 @@ func TestFilesBeforeTheClearDateAreNotAdmitted(t *testing.T) {
 	}
 	if _, found := store.files[contextA+" marca.txt"]; !found {
 		t.Fatalf("file at the clear date not admitted")
+	}
+}
+
+func TestApplicationAddedAndRemovedByCommand(t *testing.T) {
+	c, store, fetcher := newTuned(t)
+	receiveBald(c, entryOf(contextA, `"controlCode":"PRESENT"`))
+	change := func(kind string, stored bool) {
+		payload := fmt.Sprintf(`{"serviceContextId":"%s","appId":"urn:tv30:app:x","change":"%s","stored":%t}`, scid, kind,
+			stored)
+		c.Receive(topics.PrivateBaseApplication(), []byte(payload))
+	}
+	change("added", false)
+	available(c, fetcher, "aviso.txt", text("a"), contextA)
+	drain(c)
+	if len(store.files) != 0 {
+		t.Fatalf("stored without being asked: %v", store.files)
+	}
+	change("added", true)
+	drain(c)
+	state, err := c.State(context.Background(), contextA)
+	if err != nil || state.Complete || !slices.Equal(state.Files, []string{"aviso.txt"}) ||
+		!slices.Equal(state.Missing, []string{"app.pkg"}) {
+		t.Fatalf("state %+v %v", state, err)
+	}
+	change("removed", false)
+	drain(c)
+	if !slices.Equal(store.removed, []string{contextA}) {
+		t.Fatalf("removed %v", store.removed)
+	}
+}
+
+func TestApplicationThatBecomesStoredTakesTheObjectsOnOffer(t *testing.T) {
+	c, store, fetcher := newTuned(t)
+	receiveBald(c, entryOf(contextA, `"controlCode": "AUTOSTART"`))
+	available(c, fetcher, "aviso.txt", text("a"), contextA)
+	available(c, fetcher, "app.pkg", text("p"), contextA)
+	c.Receive(topics.Object(serviceID, topics.ObjectExpired), []byte(`{"contentLocation": "app.pkg"}`))
+	drain(c)
+	if len(store.files) != 0 {
+		t.Fatalf("stored without STORED_*: %v", store.files)
+	}
+	receiveBald(c, entryOf(contextA, `"controlCode": "STORED_PRESENT"`))
+	drain(c)
+	state, err := c.State(context.Background(), contextA)
+	if err != nil || !slices.Equal(state.Files, []string{"aviso.txt"}) {
+		t.Fatalf("state %+v %v", state, err)
 	}
 }

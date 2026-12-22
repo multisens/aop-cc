@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,9 +102,12 @@ func TestContractFunctions(t *testing.T) {
 	const appContextID = "urn:tv30:ctx:contract"
 	file := CachedFile{ContentType: "text/html", LastModified: time.UnixMilli(1763000000000), Body: []byte("<p>\x00\xff</p>")}
 	now := time.UnixMilli(1763000001000)
+	if err := store.MemoryTotal(ctx, 1000); err != nil {
+		t.Fatal(err)
+	}
 	stored, evicted, err := store.CachePut(ctx, appContextID, "urn:tv30:service:1", "index.html", file, now,
 		Quota{ByService: 1000, Total: 1000})
-	if err != nil || !stored || len(evicted) != 0 {
+	if err != nil || !stored || len(evicted.AppContextIDs) != 0 || evicted.PrivateData != 0 {
 		t.Fatalf("put: %v %v %v", stored, evicted, err)
 	}
 	stored, _, err = store.CachePut(ctx, appContextID, "urn:tv30:service:1", "big.bin", file, now,
@@ -236,5 +241,63 @@ func TestContractAnnouncedServices(t *testing.T) {
 	}
 	if read, err := store.AnnouncedServicesRead(ctx); err != nil || len(read) != 0 {
 		t.Fatalf("empty catalog: %+v %v", read, err)
+	}
+}
+
+// The private bases through the functions of the library, read back.
+func TestContractPrivateBases(t *testing.T) {
+	address := os.Getenv("TV30_REDIS_TEST")
+	if address == "" {
+		t.Skip("TV30_REDIS_TEST not set")
+	}
+	ctx := context.Background()
+	store := New(address)
+	defer store.Close()
+	const service, base = "urn:tv30:service:bases", "urn:tv30:ctx:bases"
+	bases := map[string]PrivateBase{
+		service: {State: "active", Applications: []PrivateApplication{}},
+		base: {State: "open", Applications: []PrivateApplication{{AppID: "a", EntryPoint: "main.ncl",
+			MinResources: []string{}, Files: []PrivateFile{{URI: "main.ncl"}}}}},
+	}
+	if err := store.PrivateBasesWrite(ctx, service, bases); err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.PrivateBases(ctx, service)
+	if err != nil || !reflect.DeepEqual(read, bases) {
+		t.Fatalf("bases read back: %+v %v", read, err)
+	}
+	contexts, err := store.PrivateBaseContexts(ctx)
+	if err != nil || !slices.Contains(contexts, service) {
+		t.Fatalf("contexts %v %v", contexts, err)
+	}
+	err = store.PrivateBasesWrite(ctx, service, map[string]PrivateBase{base: {State: "other",
+		Applications: []PrivateApplication{}}})
+	if !IsSchemaRefusal(err) {
+		t.Fatalf("state out of Table 5 accepted: %v", err)
+	}
+	if err := store.PrivateBasePersist(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := store.PersistedContexts(ctx)
+	if err != nil || slices.Contains(persisted, base) {
+		t.Fatalf("persisted outside the cache: %v %v", persisted, err)
+	}
+	document := EditedDocument{LastModified: 1000, Document: `<ncl id="a"/>`}
+	stored, _, err := store.PrivateBaseDocumentWrite(ctx, base, "a", document, time.Now(), Quota{ByService: 1000})
+	if err != nil || !stored {
+		t.Fatalf("document not stored: %v %v", stored, err)
+	}
+	edited, found, err := store.PrivateBaseDocument(ctx, base, "a")
+	if err != nil || !found || edited != document {
+		t.Fatalf("document read back: %+v %v %v", edited, found, err)
+	}
+	if err := store.PrivateBaseDocumentsRemove(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err = store.PrivateBaseDocument(ctx, base, "a"); err != nil || found {
+		t.Fatalf("document kept: %v %v", found, err)
+	}
+	if err := store.PrivateBasesWrite(ctx, service, nil); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -41,11 +41,56 @@ type CachedFile struct {
 	Body         []byte
 }
 
-// Quota is the limit of the cache: by DTV service context and in total, in
-// bytes.
+// Quota is the limit in bytes: of the persisted applications and the cache of
+// a DTV service context, and in total, with the private data (ABNT NBR 25608,
+// 10.3.3).
 type Quota struct {
 	ByService int64
 	Total     int64
+}
+
+// Evicted is what left the exhausted memory in a write (ABNT NBR 25608,
+// 10.3.3): the Application Context IDs that left the cache, and how many
+// private data of a profile and DTV service context were discarded.
+type Evicted struct {
+	AppContextIDs []string
+	PrivateData   int64
+}
+
+// PrivateBase is the baseId node of the Private Base Data Structure (ABNT NBR
+// 25608, 7.11, Table 5), with its applicationId nodes.
+type PrivateBase struct {
+	Persistent   bool                 `json:"persistent"`
+	State        string               `json:"state"`
+	Applications []PrivateApplication `json:"applications"`
+}
+
+// PrivateApplication is the applicationId node of Table 5, with its fileURI
+// nodes.
+type PrivateApplication struct {
+	AppID        string        `json:"appId"`
+	AppName      string        `json:"appName"`
+	Persistent   bool          `json:"persistent"`
+	EntryPoint   string        `json:"entryPoint"`
+	MinResources []string      `json:"minResources"`
+	Completion   bool          `json:"completion"`
+	Files        []PrivateFile `json:"files"`
+}
+
+// PrivateFile is the fileURI node of Table 5: 1 is a file stored whole, 0
+// one not stored.
+type PrivateFile struct {
+	URI        string `json:"uri"`
+	Completion int    `json:"completion"`
+}
+
+// EditedDocument is the NCL document of an application with the results of
+// the editing commands of its service (ABNT NBR 25608, A.3.22.2).
+// LastModified is that of the original in the carousel, in milliseconds; 0
+// for one by broadband.
+type EditedDocument struct {
+	LastModified int64  `json:"lastModified"`
+	Document     string `json:"document"`
 }
 
 // CacheUsage is the use of the Application Context Cache, in bytes: by DTV
@@ -111,7 +156,13 @@ const (
 	currentAppKey        = "session:current-app"
 	wrongTypePrefix      = "WRONGTYPE"
 	schemaRefusalPrefix  = "TV30SCHEMA "
+	documentsKeyPrefix   = "private-base:documents:"
+	basesKeyPrefix       = "private-base:pbds:"
+	persistedKey         = "private-base:persisted"
 )
+
+// The items of the reply of a write that makes room in the memory.
+const memoryReplyLength = 3
 
 // The API version whose registrations are prefixed, and the size of each
 // SCAN step.
@@ -251,34 +302,24 @@ func (s *Store) AnnouncedServicesRead(ctx context.Context) ([]AnnouncedService, 
 	return services, nil
 }
 
+// MemoryTotal writes memory:total, which the writes of the cache and of the
+// private data obey.
+func (s *Store) MemoryTotal(ctx context.Context, bytes int64) error {
+	return s.fcall(ctx, "tv30_memory_total", strconv.FormatInt(bytes, 10))
+}
+
 // CachePut stores a file of an Application Context ID of a DTV service
-// context; false when the quota or the total refuses it. evicted are the
-// Application Context IDs that left the cache to make room.
+// context; false when the quota or the total refuses it.
 func (s *Store) CachePut(ctx context.Context, appContextID string, serviceContextID string, path string,
-	file CachedFile, now time.Time, quota Quota) (bool, []string, error) {
+	file CachedFile, now time.Time, quota Quota) (bool, Evicted, error) {
 	meta, err := json.Marshal(cachedMeta{ContentType: file.ContentType, LastModified: file.LastModified.UnixMilli(),
 		Size: len(file.Body)})
 	if err != nil {
-		return false, nil, err
+		return false, Evicted{}, err
 	}
 	values := []interface{}{appContextID, serviceContextID, path, string(meta), millis(now),
-		strconv.FormatInt(quota.ByService, 10), strconv.FormatInt(quota.Total, 10), file.Body}
-	reply, err := s.client.FCall(ctx, "tv30_cache_put", nil, values...).Slice()
-	if err != nil {
-		return false, nil, err
-	}
-	if len(reply) == 0 {
-		return false, nil, fmt.Errorf("tv30_cache_put: empty reply")
-	}
-	stored, isInt := reply[0].(int64)
-	if !isInt {
-		return false, nil, fmt.Errorf("tv30_cache_put: reply %v", reply)
-	}
-	evicted := []string{}
-	for _, item := range reply[1:] {
-		evicted = append(evicted, fmt.Sprint(item))
-	}
-	return stored == 1, evicted, nil
+		strconv.FormatInt(quota.ByService, 10), file.Body}
+	return s.memoryWrite(ctx, "tv30_cache_put", values)
 }
 
 // CacheTouch records a read of the Application Context ID.
@@ -327,8 +368,9 @@ func (s *Store) CachePaths(ctx context.Context, appContextID string) ([]string, 
 	return s.client.HKeys(ctx, cacheKey("meta", appContextID)).Result()
 }
 
-// CacheUsage sums the sizes in cache:meta:{appContextId} of every
-// Application Context ID of cache:services, by its DTV service context.
+// CacheUsage sums the sizes in cache:meta:{appContextId} and of the edited
+// documents of every Application Context ID of cache:services, by its DTV
+// service context.
 func (s *Store) CacheUsage(ctx context.Context) (CacheUsage, error) {
 	usage := CacheUsage{ByService: map[string]int64{}}
 	services, err := s.client.HGetAll(ctx, "cache:services").Result()
@@ -340,6 +382,14 @@ func (s *Store) CacheUsage(ctx context.Context) (CacheUsage, error) {
 		if err != nil {
 			return CacheUsage{}, err
 		}
+		documents, err := s.client.HVals(ctx, documentsKeyPrefix+appContextID).Result()
+		if err != nil {
+			return CacheUsage{}, err
+		}
+		for _, document := range documents {
+			usage.ByService[serviceContextID] += int64(len(document))
+			usage.Total += int64(len(document))
+		}
 		for _, encoded := range metas {
 			var meta cachedMeta
 			if err := json.Unmarshal([]byte(encoded), &meta); err != nil {
@@ -350,6 +400,95 @@ func (s *Store) CacheUsage(ctx context.Context) (CacheUsage, error) {
 		}
 	}
 	return usage, nil
+}
+
+// PrivateBasesWrite rewrites private-base:pbds:{serviceContextId} with the
+// bases, by baseId; none deletes it.
+func (s *Store) PrivateBasesWrite(ctx context.Context, serviceContextID string, bases map[string]PrivateBase) error {
+	args := []string{serviceContextID}
+	for _, baseID := range slices.Sorted(maps.Keys(bases)) {
+		encoded, err := json.Marshal(bases[baseID])
+		if err != nil {
+			return err
+		}
+		args = append(args, baseID, string(encoded))
+	}
+	return s.fcall(ctx, "tv30_private_base_write", args...)
+}
+
+// PrivateBases reads the bases of a DTV service context, by baseId.
+func (s *Store) PrivateBases(ctx context.Context, serviceContextID string) (map[string]PrivateBase, error) {
+	fields, err := s.client.HGetAll(ctx, basesKeyPrefix+serviceContextID).Result()
+	if err != nil {
+		return nil, err
+	}
+	bases := map[string]PrivateBase{}
+	for baseID, encoded := range fields {
+		var base PrivateBase
+		if err := json.Unmarshal([]byte(encoded), &base); err != nil {
+			return nil, fmt.Errorf("private base %s: %w", baseID, err)
+		}
+		bases[baseID] = base
+	}
+	return bases, nil
+}
+
+// PrivateBaseContexts are the DTV service contexts with bases written.
+func (s *Store) PrivateBaseContexts(ctx context.Context) ([]string, error) {
+	contexts := []string{}
+	iterator := s.client.Scan(ctx, 0, basesKeyPrefix+"*", scanCount).Iterator()
+	for iterator.Next(ctx) {
+		contexts = append(contexts, strings.TrimPrefix(iterator.Val(), basesKeyPrefix))
+	}
+	return contexts, iterator.Err()
+}
+
+// PrivateBasePersist records that the applications of the Application
+// Context ID are persisted; no effect when it is not in the cache.
+func (s *Store) PrivateBasePersist(ctx context.Context, appContextID string) error {
+	return s.fcall(ctx, "tv30_private_base_persist", appContextID)
+}
+
+// PersistedContexts are the Application Context IDs persisted.
+func (s *Store) PersistedContexts(ctx context.Context) ([]string, error) {
+	return s.client.SMembers(ctx, persistedKey).Result()
+}
+
+// PrivateBaseDocumentWrite keeps the edited document of an application;
+// false when the quota or the total refuses it.
+func (s *Store) PrivateBaseDocumentWrite(ctx context.Context, appContextID string, appID string,
+	document EditedDocument, now time.Time, quota Quota) (bool, Evicted, error) {
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		return false, Evicted{}, err
+	}
+	values := []interface{}{appContextID, appID, millis(now), strconv.FormatInt(quota.ByService, 10),
+		string(encoded)}
+	return s.memoryWrite(ctx, "tv30_private_base_document_write", values)
+}
+
+// PrivateBaseDocument reads the edited document of an application; false
+// when there is none.
+func (s *Store) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (EditedDocument, bool,
+	error) {
+	encoded, err := s.client.HGet(ctx, documentsKeyPrefix+appContextID, appID).Result()
+	if errors.Is(err, redis.Nil) {
+		return EditedDocument{}, false, nil
+	}
+	if err != nil {
+		return EditedDocument{}, false, err
+	}
+	var document EditedDocument
+	if err := json.Unmarshal([]byte(encoded), &document); err != nil {
+		return EditedDocument{}, false, fmt.Errorf("edited document of %s: %w", appID, err)
+	}
+	return document, true, nil
+}
+
+// PrivateBaseDocumentsRemove removes the edited documents of the
+// Application Context ID.
+func (s *Store) PrivateBaseDocumentsRemove(ctx context.Context, appContextID string) error {
+	return s.fcall(ctx, "tv30_private_base_documents_remove", appContextID)
 }
 
 // PlatformCapabilities rewrites platform:capabilities with the attributes,
@@ -428,6 +567,31 @@ func (s *Store) fcall(ctx context.Context, function string, args ...string) erro
 		values[i] = arg
 	}
 	return s.client.FCall(ctx, function, nil, values...).Err()
+}
+
+// The reply of a write that makes room in the memory: [0] refused; [1,
+// Application Context IDs, number of private data] written.
+func (s *Store) memoryWrite(ctx context.Context, function string, values []interface{}) (bool, Evicted, error) {
+	reply, err := s.client.FCall(ctx, function, nil, values...).Slice()
+	if err != nil {
+		return false, Evicted{}, err
+	}
+	if len(reply) == 1 && reply[0] == int64(0) {
+		return false, Evicted{}, nil
+	}
+	if len(reply) != memoryReplyLength {
+		return false, Evicted{}, fmt.Errorf("%s: reply %v", function, reply)
+	}
+	contexts, isList := reply[1].([]interface{})
+	privateData, isInt := reply[2].(int64)
+	if !isList || !isInt {
+		return false, Evicted{}, fmt.Errorf("%s: reply %v", function, reply)
+	}
+	evicted := Evicted{AppContextIDs: []string{}, PrivateData: privateData}
+	for _, item := range contexts {
+		evicted.AppContextIDs = append(evicted.AppContextIDs, fmt.Sprint(item))
+	}
+	return true, evicted, nil
 }
 
 // remote-device:{handle} in 2.0, v100.0:remote-device:{handle} in 100.0.

@@ -1,0 +1,495 @@
+package privatebase
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/multisens/aop-cc/internal/storage"
+	"github.com/multisens/aop-cc/internal/topics"
+)
+
+type wireApplicationRequest struct {
+	ServiceContextID string `json:"serviceContextId"`
+	AppID            string `json:"appId"`
+}
+
+type wireApplicationChange struct {
+	ServiceContextID string `json:"serviceContextId"`
+	AppID            string `json:"appId"`
+	Change           string `json:"change"`
+	Stored           bool   `json:"stored"`
+}
+
+// The changes of an application in a base.
+const (
+	changeAdded   = "added"
+	changeRemoved = "removed"
+)
+
+const (
+	allFiles       = "all"
+	externalMemory = "extMem"
+	zeroStartTime  = "0"
+	nclAppType     = "TV30-Ginga-NCL"
+)
+
+// executeDue executes the commands whose instant arrived, in order, and
+// gives the instant of the next one.
+func (m *Manager) executeDue(ctx context.Context) time.Time {
+	for len(m.waiting) > 0 {
+		first := m.waiting[0]
+		if first.at.After(m.now()) {
+			return first.at
+		}
+		m.waiting = m.waiting[1:]
+		if err := m.execute(ctx, first.command); err != nil {
+			slog.Error("editing command refused", "command", first.command.Name,
+				"baseId", first.command.Arguments[baseIDParameter], "error", err)
+			continue
+		}
+		slog.Info("editing command executed", "command", first.command.Name,
+			"baseId", first.command.Arguments[baseIDParameter])
+		m.write(ctx)
+	}
+	return time.Time{}
+}
+
+// Only the default base of the tuned service and the ones nested in it are
+// controlled by its commands (A.3.22.2).
+func (m *Manager) execute(ctx context.Context, command Command) error {
+	baseID := command.Arguments[baseIDParameter]
+	if m.open.contextID == "" {
+		return errors.New("no private base open: service unknown")
+	}
+	if !m.isOfService(baseID) {
+		return errors.New("not a private base of the tuned service")
+	}
+	if command.Arguments[locationParameter] == externalMemory {
+		return errors.New("no external memory")
+	}
+	if command.Arguments[locationParameter] != "" {
+		return fmt.Errorf("location %q unknown", command.Arguments[locationParameter])
+	}
+	state := m.open.states[baseID]
+	isOpen := state != "" && state != stateClosed
+	if command.Name != openBase && command.Name != removeBase && !isOpen {
+		return errors.New("private base not open")
+	}
+	switch command.Name {
+	case openBase:
+		m.openBase(baseID, isOpen)
+	case activateBase:
+		m.activateBase(baseID)
+	case deactivateBase:
+		m.open.states[baseID] = stateInactive
+	case closeBase:
+		return m.closeBase(ctx, baseID)
+	case removeBase:
+		return m.removeBase(ctx, baseID, state)
+	case saveBase:
+		return m.saveBase(ctx, baseID)
+	case addDocument:
+		return m.addDocument(ctx, baseID, command)
+	case addApplication:
+		return m.addApplication(ctx, baseID, command)
+	case removeApplication, removeDocument:
+		return m.removeApplication(ctx, baseID, command)
+	case saveApplication, saveDocument:
+		return m.saveApplication(ctx, baseID, command)
+	case startDocument:
+		return m.startDocument(ctx, baseID, command)
+	case stopDocument:
+		return m.stopDocument(ctx, baseID, command)
+	default:
+		return m.editDocument(ctx, baseID, command)
+	}
+	return nil
+}
+
+func (m *Manager) openBase(baseID string, isOpen bool) {
+	delete(m.open.removedBases, baseID)
+	if !isOpen {
+		m.open.states[baseID] = stateOpen
+	}
+}
+
+// One base at a time is active.
+func (m *Manager) activateBase(baseID string) {
+	for otherID, state := range m.open.states {
+		if state == stateActive {
+			m.open.states[otherID] = stateInactive
+		}
+	}
+	m.open.states[baseID] = stateActive
+}
+
+// The bases nested in the default one close with it.
+func (m *Manager) closeBase(ctx context.Context, baseID string) error {
+	closing := []string{baseID}
+	if baseID == m.open.contextID {
+		for nestedID, state := range m.open.states {
+			if state == stateActive {
+				return fmt.Errorf("private base %s is active", nestedID)
+			}
+			if nestedID != baseID {
+				closing = append(closing, nestedID)
+			}
+		}
+	}
+	if m.open.states[baseID] == stateActive {
+		return errors.New("private base is active")
+	}
+	for _, closed := range closing {
+		m.open.states[closed] = stateClosed
+		m.discard(ctx, m.open.contextID, closed)
+	}
+	return nil
+}
+
+func (m *Manager) removeBase(ctx context.Context, baseID string, state string) error {
+	if state != stateClosed {
+		return errors.New("private base not closed")
+	}
+	removed := []string{baseID}
+	if baseID == m.open.contextID {
+		for nestedID := range m.open.states {
+			if nestedID != baseID {
+				removed = append(removed, nestedID)
+			}
+		}
+	}
+	for _, id := range removed {
+		if id != m.open.contextID {
+			m.removeDocuments(ctx, id)
+		}
+		for _, app := range m.written[m.open.contextID][id].Applications {
+			m.announce(ctx, app.AppID, changeRemoved, false)
+		}
+		m.open.removedBases[id] = true
+		delete(m.open.states, id)
+	}
+	return nil
+}
+
+// Every application of the base with all its files stored is persisted.
+func (m *Manager) saveBase(ctx context.Context, baseID string) error {
+	for _, nestedID := range m.reachedFrom(baseID) {
+		for _, app := range m.written[m.open.contextID][nestedID].Applications {
+			if err := m.persistApplication(ctx, nestedID, app); err != nil {
+				slog.Error("application not persisted with its base", "appId", app.AppID, "error", err)
+			}
+		}
+	}
+	return nil
+}
+
+// The document is the entry point of an application the BALD signals.
+func (m *Manager) addDocument(ctx context.Context, baseID string, command Command) error {
+	uris := uriList(command.Arguments[uriListParameter])
+	for _, entry := range m.signaled() {
+		if slices.Contains(uris, entry.entryPoint()) && m.reaches(baseID, entry.AppContextID) {
+			m.add(ctx, entry, addition{}, false)
+			return nil
+		}
+	}
+	return errors.New("no document of an application of the BALD in URIList")
+}
+
+// The entry point of the application comes from the BALD.
+func (m *Manager) addApplication(ctx context.Context, baseID string, command Command) error {
+	entry, found := m.signaledApplication(baseID, command.Arguments[applicationIDParameter])
+	if !found {
+		return errors.New("application not in the BALD of the private base")
+	}
+	minimum := command.Arguments[minResourcesParameter]
+	added := addition{
+		allResources: minimum == allFiles,
+		persist:      command.Arguments[storageParameter] != "",
+	}
+	if !added.allResources {
+		added.minResources = uriList(minimum)
+	}
+	m.add(ctx, entry, added, added.persist || minimum != "")
+	return nil
+}
+
+func (m *Manager) add(ctx context.Context, entry Entry, added addition, stored bool) {
+	delete(m.open.removedApps, entry.AppID)
+	m.open.added[entry.AppID] = added
+	m.announce(ctx, entry.AppID, changeAdded, stored)
+}
+
+// The notice ends the application if it runs and takes its files out of
+// the cache.
+func (m *Manager) removeApplication(ctx context.Context, baseID string, command Command) error {
+	nestedID, app, found := m.application(ctx, baseID, command)
+	if !found {
+		return errors.New("application not in the private base")
+	}
+	m.removeDocuments(ctx, nestedID)
+	m.open.removedApps[app.AppID] = true
+	delete(m.open.added, app.AppID)
+	m.announce(ctx, app.AppID, changeRemoved, false)
+	return nil
+}
+
+// An application is stopped before it is persisted.
+func (m *Manager) saveApplication(ctx context.Context, baseID string, command Command) error {
+	nestedID, app, found := m.application(ctx, baseID, command)
+	if !found {
+		return errors.New("application not in the private base")
+	}
+	if !app.Completion {
+		return errors.New("application without all its files stored")
+	}
+	if running, isRunning := m.running(ctx); isRunning && running.AppID == app.AppID {
+		m.requestApplication(ctx, topics.EndRequest(), app.AppID)
+	}
+	return m.persistApplication(ctx, nestedID, app)
+}
+
+func (m *Manager) persistApplication(ctx context.Context, baseID string, app storage.PrivateApplication) error {
+	if app.Persistent {
+		return nil
+	}
+	if !app.Completion {
+		return errors.New("application without all its files stored")
+	}
+	return m.store.PrivateBasePersist(ctx, baseID)
+}
+
+// An application that does not run is started by the lifecycle manager; the
+// document of the one that runs, by the formatter.
+func (m *Manager) startDocument(ctx context.Context, baseID string, command Command) error {
+	start := command.Arguments[startTimeParameter]
+	if start != "" && start != zeroStartTime {
+		at, err := startInstant(start)
+		if err != nil {
+			return err
+		}
+		if at.After(m.now()) {
+			m.enqueue(immediate(command), at)
+			return nil
+		}
+		slog.Warn("document started from its beginning: startTime is past", "startTime", start)
+	}
+	nestedID, app, found := m.application(ctx, baseID, command)
+	if !found {
+		return errors.New("document not in the private base")
+	}
+	if !m.isEligible(nestedID) {
+		return errors.New("private base not active")
+	}
+	if running, isRunning := m.running(ctx); isRunning && running.AppID == app.AppID {
+		return m.editDocument(ctx, baseID, immediate(command))
+	}
+	m.open.startAt = nil
+	if command.Arguments[interfaceIDParameter] != "" {
+		m.open.startAt = &interfaceStart{
+			appID:       app.AppID,
+			documentID:  command.Arguments[documentIDParameter],
+			interfaceID: command.Arguments[interfaceIDParameter],
+		}
+	}
+	m.requestApplication(ctx, topics.StartRequest(), app.AppID)
+	return nil
+}
+
+// The document that stops ends its application (Table A.39, DESTROY).
+func (m *Manager) stopDocument(ctx context.Context, baseID string, command Command) error {
+	running, err := m.runningIn(ctx, baseID, command)
+	if err != nil {
+		return err
+	}
+	m.requestApplication(ctx, topics.EndRequest(), running.AppID)
+	return nil
+}
+
+// A command for the formatter: its parameters by name, but the base.
+func (m *Manager) editDocument(ctx context.Context, baseID string, command Command) error {
+	running, err := m.runningIn(ctx, baseID, command)
+	if err != nil {
+		return err
+	}
+	if running.AppType != nclAppType {
+		return errors.New("application running is not an NCL one")
+	}
+	message := map[string]any{"command": command.Name}
+	for name, argument := range command.Arguments {
+		switch {
+		case name == baseIDParameter || argument == "" && name != valueParameter:
+		case name == uriListParameter:
+			message[name] = uriList(argument)
+		default:
+			message[name] = argument
+		}
+	}
+	m.publish(ctx, topics.DocEdit(running.ServiceContextID, running.AppID), message)
+	return nil
+}
+
+// The formatter has the document of the application started by
+// startDocument: it goes to the interface of the command.
+func (m *Manager) receiveNodes(doc topics.DocTopic, payload []byte) {
+	start := m.open.startAt
+	if start == nil || len(payload) == 0 || doc.Service != m.open.contextID || doc.App != start.appID {
+		return
+	}
+	m.open.startAt = nil
+	for _, name := range []string{stopDocument, startDocument} {
+		message := map[string]any{"command": name, documentIDParameter: start.documentID}
+		if name == startDocument {
+			message[interfaceIDParameter] = start.interfaceID
+		}
+		m.publish(context.Background(), topics.DocEdit(doc.Service, doc.App), message)
+	}
+}
+
+// The running application, when the command reaches it: its base is baseId
+// or nested in it, and is eligible, and documentId is not another
+// application of the bases.
+func (m *Manager) runningIn(ctx context.Context, baseID string, command Command) (storage.App, error) {
+	running, isRunning := m.running(ctx)
+	if !isRunning {
+		return storage.App{}, errors.New("no application running")
+	}
+	nestedID, app, found := m.application(ctx, baseID, command)
+	if !found || app.AppID != running.AppID {
+		return storage.App{}, errors.New("document is not of the application running")
+	}
+	if !m.isEligible(nestedID) {
+		return storage.App{}, errors.New("private base not active")
+	}
+	return running, nil
+}
+
+func (m *Manager) running(ctx context.Context) (storage.App, bool) {
+	running, found, err := m.store.CurrentAppRead(ctx)
+	if err != nil {
+		slog.Error("running application not read", "error", err)
+		return storage.App{}, false
+	}
+	return running, found && running.ServiceContextID == m.open.contextID
+}
+
+// The application of a command and its base: by applicationId or, being
+// both the @appId (Table A.39), by documentId; a documentId that is no
+// @appId is the id of the document running.
+func (m *Manager) application(ctx context.Context, baseID string, command Command) (string,
+	storage.PrivateApplication, bool) {
+	appID := command.Arguments[applicationIDParameter]
+	if appID == "" {
+		appID = command.Arguments[documentIDParameter]
+	}
+	nestedID, app, found := m.find(baseID, appID)
+	if found || command.Arguments[documentIDParameter] == "" {
+		return nestedID, app, found
+	}
+	if _, _, isElsewhere := m.find(m.open.contextID, appID); isElsewhere {
+		return "", storage.PrivateApplication{}, false
+	}
+	running, isRunning := m.running(ctx)
+	if !isRunning {
+		return "", storage.PrivateApplication{}, false
+	}
+	return m.find(baseID, running.AppID)
+}
+
+func (m *Manager) find(baseID string, appID string) (string, storage.PrivateApplication, bool) {
+	for _, nestedID := range m.reachedFrom(baseID) {
+		for _, app := range m.written[m.open.contextID][nestedID].Applications {
+			if app.AppID == appID {
+				return nestedID, app, true
+			}
+		}
+	}
+	return "", storage.PrivateApplication{}, false
+}
+
+// The default base reaches the open ones nested in it.
+func (m *Manager) reachedFrom(baseID string) []string {
+	if baseID != m.open.contextID {
+		return []string{baseID}
+	}
+	reached := []string{}
+	for nestedID, state := range m.open.states {
+		if state != stateClosed {
+			reached = append(reached, nestedID)
+		}
+	}
+	slices.Sort(reached)
+	return reached
+}
+
+func (m *Manager) reaches(baseID string, nestedID string) bool {
+	return slices.Contains(m.reachedFrom(baseID), nestedID)
+}
+
+// The base is eligible to have its applications launched: active, or open
+// under the active default base.
+func (m *Manager) isEligible(baseID string) bool {
+	state := m.open.states[baseID]
+	return state == stateActive || state == stateOpen && m.open.states[m.open.contextID] == stateActive
+}
+
+// The default base, those opened and those of the BALD, removed or not.
+func (m *Manager) isOfService(baseID string) bool {
+	if baseID == m.open.contextID || m.open.states[baseID] != "" || m.open.removedBases[baseID] {
+		return true
+	}
+	return slices.ContainsFunc(m.signaled(), func(entry Entry) bool {
+		return entry.AppContextID == baseID
+	})
+}
+
+func (m *Manager) signaled() []Entry {
+	if m.tuned == nil {
+		return nil
+	}
+	return m.balds[*m.tuned]
+}
+
+func (m *Manager) signaledApplication(baseID string, appID string) (Entry, bool) {
+	for _, entry := range m.signaled() {
+		if entry.AppID == appID && m.reaches(baseID, entry.AppContextID) {
+			return entry, true
+		}
+	}
+	return Entry{}, false
+}
+
+func (m *Manager) announce(ctx context.Context, appID string, change string, stored bool) {
+	message := wireApplicationChange{ServiceContextID: m.open.contextID, AppID: appID, Change: change, Stored: stored}
+	m.publish(ctx, topics.PrivateBaseApplication(), message)
+}
+
+func (m *Manager) requestApplication(ctx context.Context, topic string, appID string) {
+	m.publish(ctx, topic, wireApplicationRequest{ServiceContextID: m.open.contextID, AppID: appID})
+}
+
+// The command without its startTime, which has arrived.
+func immediate(command Command) Command {
+	arguments := map[string]string{}
+	for name, argument := range command.Arguments {
+		if name != startTimeParameter {
+			arguments[name] = argument
+		}
+	}
+	return Command{Name: command.Name, Arguments: arguments}
+}
+
+// An instant of IETF RFC 9557: RFC 3339 with an optional suffix in
+// brackets.
+func startInstant(text string) (time.Time, error) {
+	stamp, _, _ := strings.Cut(text, "[")
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("startTime %q is not an instant of RFC 9557", text)
+	}
+	return at, nil
+}

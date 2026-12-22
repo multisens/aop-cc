@@ -11,7 +11,10 @@ import (
 // The broadband entry points of the BALD (ABNT NBR 25608, 10.1.2, Table 10).
 type wireBald struct {
 	EntryPackage []struct {
+		AppID              string `json:"appId"`
 		AppContextID       string `json:"appContextId"`
+		AppType            string `json:"appType"`
+		BcastEntryPointURL string `json:"bcastEntryPointUrl"`
 		BbandEntryPointURL string `json:"bbandEntryPointUrl"`
 	} `json:"EntryPackage"`
 }
@@ -54,9 +57,11 @@ func (p *Proxy) receiveBald(serviceID int, payload []byte) {
 	defer p.mu.Unlock()
 	if len(payload) == 0 {
 		delete(p.broadband, serviceID)
+		delete(p.nclEntries, serviceID)
 		return
 	}
 	p.broadband[serviceID] = broadbandServers(serviceID, payload)
+	p.nclEntries[serviceID] = nclEntryPoints(payload)
 }
 
 // A request to a broadband origin: passed on to the server of the
@@ -66,6 +71,9 @@ func (p *Proxy) serveBroadband(w http.ResponseWriter, r *http.Request, label str
 	server, known := p.broadbandServer(label)
 	if !known {
 		http.Error(w, "unknown application origin", http.StatusNotFound)
+		return
+	}
+	if p.serveEdited(w, r, label) {
 		return
 	}
 	fetched, fetchedOK := p.forward(w, r, server+r.URL.RequestURI())

@@ -5,7 +5,8 @@
 // object events. Under the origin of an Application Context ID, what the
 // carousel does not offer now comes from the Application Context Cache.
 // Under the broadband origin of an Application Context ID, the server of its
-// broadband application. Every HTML document of an application origin
+// broadband application. The entry point of an NCL application edited by its
+// service is the document of its private base. Every HTML document of an application origin
 // carries the bridge of the platform.
 package proxy
 
@@ -37,6 +38,12 @@ type CacheReader interface {
 	File(ctx context.Context, appContextID string, location string) (storage.CachedFile, bool, error)
 }
 
+// DocumentReader reads the document of an application that the editing
+// commands of its service changed; false when there is none.
+type DocumentReader interface {
+	PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.EditedDocument, bool, error)
+}
+
 // Origins are where the browser reaches the proxy: the domain of the
 // origins by Application Context ID and the public port.
 type Origins struct {
@@ -51,6 +58,7 @@ type Proxy struct {
 	events      EventPublisher
 	origins     Origins
 	cache       CacheReader
+	documents   DocumentReader
 	nclPlayer   *url.URL
 	mu          sync.RWMutex
 	descriptors map[int]emission.Descriptor
@@ -61,6 +69,8 @@ type Proxy struct {
 	packages    map[packageKey][]carousel.Part
 	// Servers of the broadband applications of each service, by label.
 	broadband map[int]map[string]string
+	// The entry points of the NCL applications of each service.
+	nclEntries map[int]map[entryPoint]nclApplication
 	// The routes of the origin of the proxy outside the application origins.
 	services *http.ServeMux
 	changed  chan struct{}
@@ -89,13 +99,14 @@ type wireTuning struct {
 // New gives a Proxy without anything received; nclPlayer is the server of
 // the Player of the NCL engine.
 func New(client *origin.Client, now func() time.Time, events EventPublisher, origins Origins,
-	cache CacheReader, nclPlayer *url.URL) *Proxy {
+	cache CacheReader, documents DocumentReader, nclPlayer *url.URL) *Proxy {
 	proxy := &Proxy{
 		origin:      client,
 		now:         now,
 		events:      events,
 		origins:     origins,
 		cache:       cache,
+		documents:   documents,
 		nclPlayer:   nclPlayer,
 		descriptors: map[int]emission.Descriptor{},
 		stsids:      map[int][]byte{},
@@ -103,6 +114,7 @@ func New(client *origin.Client, now func() time.Time, events EventPublisher, ori
 		patterns:    map[int]carousel.BasePatterns{},
 		packages:    map[packageKey][]carousel.Part{},
 		broadband:   map[int]map[string]string{},
+		nclEntries:  map[int]map[entryPoint]nclApplication{},
 		services:    http.NewServeMux(),
 		changed:     make(chan struct{}, 1),
 	}

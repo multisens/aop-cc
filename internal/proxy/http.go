@@ -114,6 +114,9 @@ func (p *Proxy) serveApplication(w http.ResponseWriter, r *http.Request, label s
 		http.Error(w, "unknown application origin", http.StatusNotFound)
 		return
 	}
+	if p.serveEdited(w, r, label) {
+		return
+	}
 	location := strings.TrimPrefix(r.URL.Path, "/")
 	match, err := p.findApplicationObject(r.Context(), tuned, appContextID, location)
 	if err != nil {

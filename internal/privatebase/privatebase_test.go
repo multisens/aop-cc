@@ -1,0 +1,474 @@
+package privatebase
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/multisens/aop-cc/internal/cache"
+	"github.com/multisens/aop-cc/internal/storage"
+	"github.com/multisens/aop-cc/internal/topics"
+)
+
+type fakePublisher struct {
+	messages []string
+}
+
+type fakeStore struct {
+	bases     map[string]map[string]storage.PrivateBase
+	persisted []string
+	discarded []string
+	running   *storage.App
+	documents map[string]storage.EditedDocument
+}
+
+type fakeCache struct {
+	states map[string]cache.State
+}
+
+type fixture struct {
+	manager   *Manager
+	publisher *fakePublisher
+	store     *fakeStore
+	cache     *fakeCache
+	clock     time.Time
+}
+
+const (
+	serviceID = 1002
+	otherID   = 1003
+	scid      = "urn:tv30:service:1002"
+	otherScid = "urn:tv30:service:1003"
+	appA      = "urn:tv30:app:a"
+	appB      = "urn:tv30:app:b"
+	contextA  = "urn:tv30:ctx:a"
+	contextB  = "urn:tv30:ctx:b"
+)
+
+var t0 = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+func (p *fakePublisher) PublishEvent(ctx context.Context, topic string, payload []byte) error {
+	if topic != topics.PrivateBases() {
+		p.messages = append(p.messages, topic+" "+string(payload))
+	}
+	return nil
+}
+
+func (s *fakeStore) PrivateBasesWrite(ctx context.Context, contextID string,
+	bases map[string]storage.PrivateBase) error {
+	s.bases[contextID] = bases
+	return nil
+}
+
+func (s *fakeStore) PrivateBases(ctx context.Context, contextID string) (map[string]storage.PrivateBase, error) {
+	return s.bases[contextID], nil
+}
+
+func (s *fakeStore) PrivateBaseContexts(ctx context.Context) ([]string, error) {
+	contexts := []string{}
+	for contextID := range s.bases {
+		contexts = append(contexts, contextID)
+	}
+	return contexts, nil
+}
+
+func (s *fakeStore) PrivateBasePersist(ctx context.Context, appContextID string) error {
+	s.persisted = append(s.persisted, appContextID)
+	return nil
+}
+
+func (s *fakeStore) PersistedContexts(ctx context.Context) ([]string, error) {
+	return s.persisted, nil
+}
+
+func (s *fakeStore) PrivateBaseDocumentsRemove(ctx context.Context, appContextID string) error {
+	s.discarded = append(s.discarded, appContextID)
+	for key := range s.documents {
+		if strings.HasPrefix(key, appContextID+" ") {
+			delete(s.documents, key)
+		}
+	}
+	return nil
+}
+
+func (s *fakeStore) PrivateBaseDocumentWrite(ctx context.Context, appContextID string, appID string,
+	document storage.EditedDocument, now time.Time, quota storage.Quota) (bool, storage.Evicted, error) {
+	s.documents[appContextID+" "+appID] = document
+	return true, storage.Evicted{}, nil
+}
+
+func (s *fakeStore) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.EditedDocument,
+	bool, error) {
+	document, found := s.documents[appContextID+" "+appID]
+	return document, found, nil
+}
+
+func (s *fakeStore) CurrentAppRead(ctx context.Context) (storage.App, bool, error) {
+	if s.running == nil {
+		return storage.App{}, false, nil
+	}
+	return *s.running, true, nil
+}
+
+func (c *fakeCache) State(ctx context.Context, appContextID string) (cache.State, error) {
+	return c.states[appContextID], nil
+}
+
+// Two services, the first one tuned, with the applications A and B.
+func newTuned(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{
+		publisher: &fakePublisher{},
+		store:     &fakeStore{bases: map[string]map[string]storage.PrivateBase{}, documents: map[string]storage.EditedDocument{}},
+		cache:     &fakeCache{states: map[string]cache.State{}},
+		clock:     t0,
+	}
+	f.manager = New(f.publisher, f.store, f.cache, storage.Quota{}, func() time.Time { return f.clock })
+	slt := fmt.Sprintf(`{"Service":[{"serviceId":%d,"globalServiceId":"%s"},{"serviceId":%d,"globalServiceId":"%s"}]}`,
+		serviceID, scid, otherID, otherScid)
+	f.manager.Receive(topics.LLS(10, topics.SLT), []byte(slt))
+	f.bald(serviceID, entry(appA, contextA, "AUTOSTART"), entry(appB, contextB, "PRESENT"))
+	f.tune(serviceID)
+	return f
+}
+
+func entry(appID string, contextID string, code string) string {
+	return fmt.Sprintf(`{"appId":"%s","appContextId":"%s","appName":"N","controlCode":"%s","bcastEntryPointUrl":"main.ncl"}`,
+		appID, contextID, code)
+}
+
+func (f *fixture) step() {
+	f.manager.mu.Lock()
+	defer f.manager.mu.Unlock()
+	f.manager.apply(context.Background())
+}
+
+func (f *fixture) tune(id int) {
+	f.manager.Receive(topics.Tuned(), []byte(fmt.Sprintf(`{"serviceId":%d}`, id)))
+	f.step()
+}
+
+func (f *fixture) bald(id int, entries ...string) {
+	topic, _ := topics.SLS(id, topics.BALD)
+	f.manager.Receive(topic, []byte(`{"EntryPackage":[`+strings.Join(entries, ",")+`]}`))
+	f.step()
+}
+
+// A command due now; gives what it published.
+func (f *fixture) command(text string) []string {
+	return f.commandAt(text, 10, 10)
+}
+
+func (f *fixture) commandAt(text string, eventTime float64, currentTime float64) []string {
+	f.publisher.messages = nil
+	payload, _ := json.Marshal(map[string]any{"eventTime": eventTime, "currentTime": currentTime, "data": text})
+	f.manager.Receive(topics.EditingEvent(), payload)
+	f.step()
+	return f.publisher.messages
+}
+
+func (f *fixture) run(appID string) {
+	f.store.running = &storage.App{ServiceContextID: scid, AppID: appID, AppType: "TV30-Ginga-NCL"}
+}
+
+func (f *fixture) state(baseID string) string {
+	return f.store.bases[scid][baseID].State
+}
+
+func (f *fixture) apps(contextID string, baseID string) []string {
+	ids := []string{}
+	for _, app := range f.store.bases[contextID][baseID].Applications {
+		ids = append(ids, app.AppID)
+	}
+	return ids
+}
+
+func request(topic string, appID string) string {
+	return fmt.Sprintf(`%s {"serviceContextId":"%s","appId":"%s"}`, topic, scid, appID)
+}
+
+func TestParse(t *testing.T) {
+	command, err := Parse(` addNode (b, d, null, <context id="c"><media id="m" src="a,b(1).png"/></context>, "x.png, y.png") `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"baseId": "b", "documentId": "d", "compositeId": "",
+		"xmlNode": `<context id="c"><media id="m" src="a,b(1).png"/></context>`, "URIList": "x.png, y.png"}
+	if fmt.Sprint(command.Arguments) != fmt.Sprint(want) {
+		t.Fatalf("arguments %v", command.Arguments)
+	}
+	command, err = Parse("setPropertyValue(b, d, n, color, rgb(1, 2, 3))")
+	if err != nil || command.Arguments["value"] != "rgb(1, 2, 3)" {
+		t.Fatalf("%v %v", command, err)
+	}
+	for _, text := range []string{"", "openBase", "openBase b)", "openBase ()", "other (b)", "activateBase (b, c)",
+		`addDocument (b, "x)`, "addLink (b, d, c, <link>)", `addDocument (b, "x" y)`} {
+		if _, err := Parse(text); err == nil {
+			t.Errorf("%q accepted", text)
+		}
+	}
+}
+
+func TestTuningOpensTheBasesAndLeavingClosesThem(t *testing.T) {
+	f := newTuned(t)
+	f.cache.states[contextA] = cache.State{Files: []string{"main.ncl"}, Missing: []string{"a.png"}}
+	f.manager.CacheChanged()
+	f.step()
+	if f.state(scid) != stateActive || f.state(contextA) != stateOpen || f.state(contextB) != stateOpen {
+		t.Fatalf("bases %+v", f.store.bases[scid])
+	}
+	want := []storage.PrivateFile{{URI: "a.png"}, {URI: "main.ncl", Completion: 1}}
+	app := f.store.bases[scid][contextA].Applications[0]
+	if !slices.Equal(app.Files, want) || app.Completion || app.Persistent || app.EntryPoint != "main.ncl" {
+		t.Fatalf("application %+v", app)
+	}
+	f.tune(otherID)
+	if f.state(scid) != stateClosed || f.state(contextA) != stateClosed || len(f.apps(scid, contextA)) != 0 {
+		t.Fatalf("bases %+v", f.store.bases[scid])
+	}
+	if f.store.bases[otherScid][otherScid].State != stateActive {
+		t.Fatalf("bases %+v", f.store.bases[otherScid])
+	}
+	slices.Sort(f.store.discarded)
+	if !slices.Equal(f.store.discarded, []string{contextA, contextB}) {
+		t.Fatalf("discarded %v", f.store.discarded)
+	}
+}
+
+func TestStoredApplicationIsPersistedWhenComplete(t *testing.T) {
+	f := newTuned(t)
+	f.cache.states[contextA] = cache.State{Files: []string{"main.ncl"}, Missing: []string{"a.png"}}
+	f.bald(serviceID, entry(appA, contextA, "STORED_PRESENT"))
+	if len(f.store.persisted) != 0 {
+		t.Fatalf("persisted incomplete: %v", f.store.persisted)
+	}
+	f.cache.states[contextA] = cache.State{Complete: true, Files: []string{"a.png", "main.ncl"}}
+	f.step()
+	base := f.store.bases[scid][contextA]
+	if !base.Persistent || !base.Applications[0].Persistent || len(base.Applications[0].MinResources) != 2 {
+		t.Fatalf("base %+v", base)
+	}
+	f.tune(otherID)
+	if !slices.Equal(f.apps(scid, contextA), []string{appA}) || f.state(contextA) != stateClosed {
+		t.Fatalf("persisted application not kept: %+v", f.store.bases[scid])
+	}
+	f.store.persisted = nil
+	f.step()
+	if len(f.apps(scid, contextA)) != 0 {
+		t.Fatalf("evicted application kept: %+v", f.store.bases[scid])
+	}
+}
+
+func TestBasesOfAPreviousRunAreClosed(t *testing.T) {
+	store := &fakeStore{bases: map[string]map[string]storage.PrivateBase{scid: {
+		scid:     {State: stateActive, Applications: []storage.PrivateApplication{}},
+		contextA: {State: stateOpen, Applications: []storage.PrivateApplication{{AppID: appA, EntryPoint: "x", Persistent: true}}},
+		contextB: {State: stateOpen, Applications: []storage.PrivateApplication{{AppID: appB, EntryPoint: "x"}}},
+	}}, persisted: []string{contextA}}
+	f := &fixture{publisher: &fakePublisher{}, store: store, cache: &fakeCache{}, clock: t0}
+	f.manager = New(f.publisher, store, f.cache, storage.Quota{}, func() time.Time { return f.clock })
+	f.manager.load(context.Background())
+	f.step()
+	if f.state(scid) != stateClosed || f.state(contextA) != stateClosed || f.state(contextB) != "" {
+		t.Fatalf("bases %+v", store.bases[scid])
+	}
+}
+
+func TestBaseCommands(t *testing.T) {
+	f := newTuned(t)
+	expect := func(text string, defaultState string, nestedState string) {
+		t.Helper()
+		f.command(text)
+		if f.state(scid) != defaultState || f.state(contextA) != nestedState {
+			t.Fatalf("%s: default %q, nested %q", text, f.state(scid), f.state(contextA))
+		}
+	}
+	expect("activateBase ("+contextA+")", stateInactive, stateActive)
+	expect("closeBase ("+contextA+")", stateInactive, stateActive)
+	expect("deactivateBase ("+contextA+")", stateInactive, stateInactive)
+	expect("removeBase ("+contextA+")", stateInactive, stateInactive)
+	expect("closeBase ("+contextA+")", stateInactive, stateClosed)
+	if len(f.apps(scid, contextA)) != 0 {
+		t.Fatalf("applications of a closed base %v", f.apps(scid, contextA))
+	}
+	expect("activateBase ("+contextA+")", stateInactive, stateClosed)
+	expect("openBase ("+contextA+", extMem)", stateInactive, stateClosed)
+	expect("openBase ("+contextA+", null)", stateInactive, stateOpen)
+	expect("activateBase ("+scid+")", stateActive, stateOpen)
+	expect("deactivateBase ("+contextA+")", stateActive, stateInactive)
+	expect("closeBase ("+contextA+")", stateActive, stateClosed)
+	expect("removeBase ("+contextA+")", stateActive, "")
+	expect("openBase ("+contextA+", null)", stateActive, stateOpen)
+}
+
+func TestCommandDoesNotReachTheBaseOfAnotherService(t *testing.T) {
+	f := newTuned(t)
+	f.bald(otherID, entry("urn:tv30:app:z", "urn:tv30:ctx:z", "STORED_PRESENT"))
+	f.run(appA)
+	before := fmt.Sprint(f.store.bases)
+	for _, text := range []string{"activateBase (" + otherScid + ")", "openBase (urn:tv30:ctx:z)",
+		"stopDocument (" + otherScid + ", " + appA + ")", "removeApplication (" + scid + ", urn:tv30:app:z)",
+		"setPropertyValue (urn:tv30:ctx:z, d, n, p, v)"} {
+		if got := f.command(text); len(got) != 0 {
+			t.Errorf("%s published %v", text, got)
+		}
+	}
+	if fmt.Sprint(f.store.bases) != before {
+		t.Fatalf("bases changed: %v", f.store.bases)
+	}
+}
+
+func TestApplicationCommands(t *testing.T) {
+	f := newTuned(t)
+	expect := func(text string, want ...string) {
+		t.Helper()
+		if got := f.command(text); !slices.Equal(got, want) {
+			t.Fatalf("%s published %v", text, got)
+		}
+	}
+	change := func(kind string, stored bool) string {
+		return fmt.Sprintf(`%s {"serviceContextId":"%s","appId":"%s","change":"%s","stored":%t}`,
+			topics.PrivateBaseApplication(), scid, appA, kind, stored)
+	}
+	expect("startDocument ("+scid+", "+appA+", null, 0)", request(topics.StartRequest(), appA))
+	expect("stopDocument (" + scid + ", " + appA + ")")
+	f.run(appA)
+	expect("stopDocument ("+contextA+", "+appA+")", request(topics.EndRequest(), appA))
+	expect("stopDocument (" + contextB + ", " + appA + ")")
+	expect("removeApplication ("+scid+", "+appA+")", change("removed", false))
+	if len(f.apps(scid, contextA)) != 0 {
+		t.Fatalf("application not removed: %v", f.apps(scid, contextA))
+	}
+	expect(`addApplication (`+contextA+`, "app.pkg", `+appA+`, "all", "all")`, change("added", true))
+	expect("saveApplication (" + scid + ", " + appA + ", null)")
+	if len(f.store.persisted) != 0 {
+		t.Fatalf("persisted incomplete: %v", f.store.persisted)
+	}
+	f.cache.states[contextB] = cache.State{Complete: true, Files: []string{"main.ncl"}}
+	f.step()
+	expect("saveApplication (" + scid + ", " + appB + ", null)")
+	if !slices.Equal(f.store.persisted, []string{contextB}) {
+		t.Fatalf("persisted %v", f.store.persisted)
+	}
+}
+
+func TestEditingOfTheRunningDocument(t *testing.T) {
+	f := newTuned(t)
+	set := "setPropertyValue (" + scid + ", doc, caption, fontColor, white)"
+	if got := f.command(set); len(got) != 0 {
+		t.Fatalf("published without application: %v", got)
+	}
+	f.run(appA)
+	want := topics.DocEdit(scid, appA) +
+		` {"command":"setPropertyValue","documentId":"doc","nodeId":"caption","propertyId":"fontColor","value":"white"}`
+	if got := f.command(set); !slices.Equal(got, []string{want}) {
+		t.Fatalf("published %v", got)
+	}
+	f.command("deactivateBase (" + scid + ")")
+	if got := f.command("pauseDocument (" + scid + ", doc)"); len(got) != 0 {
+		t.Fatalf("published in an inactive base: %v", got)
+	}
+}
+
+func TestCommandWaitsForItsInstantAndIsDroppedWithTheService(t *testing.T) {
+	f := newTuned(t)
+	start := "startDocument (" + scid + ", " + appA + ", null, 0)"
+	if got := f.commandAt(start, 12.5, 10); len(got) != 0 {
+		t.Fatalf("executed early: %v", got)
+	}
+	f.clock = t0.Add(2 * time.Second)
+	f.step()
+	if len(f.publisher.messages) != 0 {
+		t.Fatalf("executed early: %v", f.publisher.messages)
+	}
+	f.clock = t0.Add(2500 * time.Millisecond)
+	f.step()
+	if len(f.publisher.messages) != 1 {
+		t.Fatalf("not executed: %v", f.publisher.messages)
+	}
+	f.commandAt(start, 20, 10)
+	f.tune(otherID)
+	f.clock = t0.Add(time.Hour)
+	f.step()
+	if len(f.publisher.messages) != 0 {
+		t.Fatalf("executed after the service was left: %v", f.publisher.messages)
+	}
+}
+
+func TestStartTimeAndInterface(t *testing.T) {
+	f := newTuned(t)
+	at := t0.Add(5 * time.Second).Format(time.RFC3339)
+	text := "startDocument (" + scid + ", " + appA + ", p1, " + at + "[America/Sao_Paulo])"
+	if got := f.command(text); len(got) != 0 {
+		t.Fatalf("started early: %v", got)
+	}
+	f.clock = t0.Add(5 * time.Second)
+	f.step()
+	if !slices.Equal(f.publisher.messages, []string{request(topics.StartRequest(), appA)}) {
+		t.Fatalf("published %v", f.publisher.messages)
+	}
+	f.publisher.messages = nil
+	nodes := "aop/" + scid + "/" + appA + "/doc/nodes"
+	f.manager.Receive(nodes, []byte(`[]`))
+	f.manager.Receive(nodes, []byte(`[]`))
+	edit := topics.DocEdit(scid, appA)
+	want := []string{edit + ` {"command":"stopDocument","documentId":"` + appA + `"}`,
+		edit + ` {"command":"startDocument","documentId":"` + appA + `","interfaceId":"p1"}`}
+	if !slices.Equal(f.publisher.messages, want) {
+		t.Fatalf("published %v", f.publisher.messages)
+	}
+}
+
+func TestEditedDocumentIsKeptUntilTheOriginalChanges(t *testing.T) {
+	f := newTuned(t)
+	available := func(location string, version string) {
+		event := fmt.Sprintf(`{"contentLocation":"%s","lastModified":"%s"}`, location, version)
+		f.manager.Receive(topics.Object(serviceID, topics.ObjectAvailable), []byte(event))
+	}
+	answer := func(service string, document string) {
+		result := fmt.Sprintf(`{"command":"addNode","outcome":"applied","document":"%s"}`, document)
+		f.manager.Receive("aop/"+service+"/"+appA+"/doc/edit/result", []byte(result))
+	}
+	key := contextA + " " + appA
+	available("main.ncl", "2026-01-01T00:00:00Z")
+	answer(scid, "<ncl/>")
+	answer(scid, "")
+	answer(otherScid, "<other/>")
+	if f.store.documents[key].Document != "<ncl/>" || len(f.store.documents) != 1 {
+		t.Fatalf("documents %v", f.store.documents)
+	}
+	available("main.ncl", "2026-01-01T00:00:00Z")
+	available("a.png", "2026-02-01T00:00:00Z")
+	if len(f.store.documents) != 1 {
+		t.Fatalf("documents %v", f.store.documents)
+	}
+	available("main.ncl", "2026-02-01T00:00:00Z")
+	if len(f.store.documents) != 0 {
+		t.Fatalf("documents %v", f.store.documents)
+	}
+	answer(scid, "<ncl/>")
+	f.command("removeApplication (" + scid + ", " + appA + ")")
+	if len(f.store.documents) != 0 {
+		t.Fatalf("documents %v", f.store.documents)
+	}
+}
+
+func TestNewBaldUndoesWhatTheCommandsAskedToStore(t *testing.T) {
+	f := newTuned(t)
+	f.command(`addApplication (` + contextA + `, "app.pkg", ` + appA + `, "main.ncl", "all")`)
+	minResources := func() []string {
+		return f.store.bases[scid][contextA].Applications[0].MinResources
+	}
+	if got := minResources(); !slices.Equal(got, []string{"main.ncl"}) {
+		t.Fatalf("minResources %v", got)
+	}
+	f.bald(serviceID, entry(appA, contextA, "AUTOSTART"))
+	f.step()
+	if got := minResources(); len(got) != 0 {
+		t.Fatalf("minResources after a new BALD: %v", got)
+	}
+}

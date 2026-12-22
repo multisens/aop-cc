@@ -2,7 +2,7 @@
 // acquisition of the transport layer signaling and what derives from it for
 // the Application Catalog, the media of the tuned service and the files of
 // the applications, the object proxy, the Application Context Cache, the
-// application lifecycle manager, the platform capabilities, the sensory
+// Private Base Manager, the application lifecycle manager, the platform capabilities, the sensory
 // effect manager and the Remote Device Manager of Ginga-NCL.
 package main
 
@@ -31,6 +31,7 @@ import (
 	"github.com/multisens/aop-cc/internal/lifecycle"
 	"github.com/multisens/aop-cc/internal/nclrdm"
 	"github.com/multisens/aop-cc/internal/origin"
+	"github.com/multisens/aop-cc/internal/privatebase"
 	"github.com/multisens/aop-cc/internal/proxy"
 	"github.com/multisens/aop-cc/internal/sensoryeffect"
 	"github.com/multisens/aop-cc/internal/storage"
@@ -62,6 +63,10 @@ func main() {
 	proxyBase := loopbackURL(settings.ObjectProxyPort)
 	cacheClient := cache.NewClient(loopbackURL(settings.CachePort))
 	quota := storage.Quota{ByService: settings.CacheQuota, Total: settings.CacheTotal}
+	if err := store.MemoryTotal(ctx, quota.Total); err != nil {
+		slog.Error("total of the memory not written", "error", err)
+		os.Exit(1)
+	}
 	contextCache := cache.New(store, cache.NewProxyFetcher(proxyBase), quota, time.Now)
 	cacheServer, err := listen(settings.CachePort, contextCache.Handler())
 	if err != nil {
@@ -69,7 +74,7 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("application context cache started", "port", settings.CachePort)
-	objectProxy := proxy.New(origin.New(), time.Now, client, origins, cacheClient, settings.NCLPlayerURL)
+	objectProxy := proxy.New(origin.New(), time.Now, client, origins, cacheClient, store, settings.NCLPlayerURL)
 	mediaStreams := dashstreams.New(client, origins)
 	objectProxy.HandleService(dashstreams.RoutePattern, mediaStreams)
 	for _, filter := range dashstreams.Filters() {
@@ -96,7 +101,14 @@ func main() {
 	for _, filter := range capabilities.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: platformCapabilities.Receive})
 	}
-	contextCache.OnChange(platformCapabilities.CacheChanged)
+	privateBaseManager := privatebase.New(client, store, cacheClient, quota, time.Now)
+	for _, filter := range privatebase.Filters() {
+		client.Subscribe(broker.Subscription{Filter: filter, Receive: privateBaseManager.Receive})
+	}
+	contextCache.OnChange(func() {
+		platformCapabilities.CacheChanged()
+		privateBaseManager.CacheChanged()
+	})
 	appSignaling := appsignaling.New(store)
 	for _, filter := range appsignaling.Filters() {
 		client.Subscribe(broker.Subscription{Filter: filter, Receive: appSignaling.Receive})
@@ -134,6 +146,7 @@ func main() {
 	go catalogCalculator.Run(ctx)
 	go mediaStreams.Run(ctx)
 	go platformCapabilities.Run(ctx)
+	go privateBaseManager.Run(ctx)
 	go lifecycleManager.Run(ctx)
 	go effectManager.Run(ctx)
 	go remoteDeviceManager.Run(ctx)
