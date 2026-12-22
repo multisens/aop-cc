@@ -472,3 +472,42 @@ func TestNewBaldUndoesWhatTheCommandsAskedToStore(t *testing.T) {
 		t.Fatalf("minResources after a new BALD: %v", got)
 	}
 }
+
+func TestActivatingTheDefaultBaseMakesTheNestedOnesEligible(t *testing.T) {
+	f := newTuned(t)
+	start := "startDocument (" + scid + ", " + appA + ", null, 0)"
+	expect := func(text string, defaultState string, nestedState string) {
+		t.Helper()
+		f.command(text)
+		if f.state(scid) != defaultState || f.state(contextA) != nestedState {
+			t.Fatalf("%s: default %q, nested %q", text, f.state(scid), f.state(contextA))
+		}
+	}
+	expect("activateBase ("+contextA+")", stateInactive, stateActive)
+	expect("activateBase ("+scid+")", stateActive, stateOpen)
+	if got := f.command(start); !slices.Equal(got, []string{request(topics.StartRequest(), appA)}) {
+		t.Fatalf("published %v", got)
+	}
+	expect("deactivateBase ("+contextA+")", stateActive, stateInactive)
+	if got := f.command(start); len(got) != 0 {
+		t.Fatalf("started in an inactive base: %v", got)
+	}
+	expect("activateBase ("+scid+")", stateActive, stateOpen)
+	expect("closeBase ("+contextA+")", stateActive, stateOpen)
+	expect("deactivateBase ("+contextA+")", stateActive, stateInactive)
+	expect("closeBase ("+contextA+")", stateActive, stateClosed)
+	expect("activateBase ("+scid+")", stateActive, stateClosed)
+}
+
+func TestTheDefaultBaseClosesWithTheNestedOnesOnceDeactivated(t *testing.T) {
+	f := newTuned(t)
+	f.command("closeBase (" + scid + ")")
+	if f.state(scid) != stateActive || f.state(contextA) != stateOpen {
+		t.Fatalf("closed active: %+v", f.store.bases[scid])
+	}
+	f.command("deactivateBase (" + scid + ")")
+	f.command("closeBase (" + scid + ")")
+	if f.state(scid) != stateClosed || f.state(contextA) != stateClosed {
+		t.Fatalf("not closed: %+v", f.store.bases[scid])
+	}
+}

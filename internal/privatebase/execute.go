@@ -118,17 +118,25 @@ func (m *Manager) openBase(baseID string, isOpen bool) {
 	}
 }
 
-// One base at a time is active.
+// One base at a time is active. The inactive bases nested in the default one
+// are open again when it is activated: all the applications within it are
+// eligible to be launched (A.3.22.2, Table A.38).
 func (m *Manager) activateBase(baseID string) {
+	left := stateInactive
+	if baseID == m.open.contextID {
+		left = stateOpen
+	}
 	for otherID, state := range m.open.states {
-		if state == stateActive {
-			m.open.states[otherID] = stateInactive
+		if state == stateActive || state == stateInactive {
+			m.open.states[otherID] = left
 		}
 	}
 	m.open.states[baseID] = stateActive
 }
 
-// The bases nested in the default one close with it.
+// A base is deactivated before it closes (A.3.22.2, Table A.38): one whose
+// applications are eligible to be launched is refused. The bases nested in
+// the default one close with it.
 func (m *Manager) closeBase(ctx context.Context, baseID string) error {
 	closing := []string{baseID}
 	if baseID == m.open.contextID {
@@ -141,8 +149,8 @@ func (m *Manager) closeBase(ctx context.Context, baseID string) error {
 			}
 		}
 	}
-	if m.open.states[baseID] == stateActive {
-		return errors.New("private base is active")
+	if m.isEligible(baseID) {
+		return errors.New("private base not deactivated")
 	}
 	for _, closed := range closing {
 		m.open.states[closed] = stateClosed
