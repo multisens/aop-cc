@@ -85,6 +85,8 @@ type service struct {
 	removedBases map[string]bool
 	removedApps  map[string]bool
 	added        map[string]addition
+	// The documents added by command that are no entry point of the BALD.
+	documents []addedDocument
 	// The document to start from an interface or a past instant once its
 	// application runs.
 	startAt *documentStart
@@ -99,6 +101,15 @@ type addition struct {
 	allResources bool
 	minResources []string
 	persist      bool
+}
+
+// A file of a document added to a base as content of its applications. It
+// belongs to the application that ran when it was added or, without one, to
+// the next that runs.
+type addedDocument struct {
+	baseID string
+	appID  string
+	uri    string
 }
 
 type documentStart struct {

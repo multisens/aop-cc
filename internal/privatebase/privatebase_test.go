@@ -213,6 +213,72 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// A.3.22.2, Table A.38, and A.3.5: a document outside the BALD is content for
+// the application that runs, or for the next one.
+func TestAddedDocumentIsAFileOfTheApplication(t *testing.T) {
+	const uri = "result.ncl"
+	files := func(f *fixture, baseID string) []storage.PrivateFile {
+		apps := f.store.bases[scid][baseID].Applications
+		if len(apps) != 1 {
+			t.Fatalf("base %s has %d applications", baseID, len(apps))
+		}
+		return apps[0].Files
+	}
+	want := []storage.PrivateFile{{URI: uri}}
+	for _, baseID := range []string{scid, contextA} {
+		f := newTuned(t)
+		f.run(appA)
+		if sent := f.command(fmt.Sprintf(`addDocument (%s, "%s")`, baseID, uri)); slices.ContainsFunc(sent, isRequest) {
+			t.Errorf("addDocument asked for %v", sent)
+		}
+		if got := files(f, contextA); !slices.Equal(got, want) {
+			t.Errorf("%s: files %v", baseID, got)
+		}
+		if got := files(f, contextB); len(got) != 0 {
+			t.Errorf("%s: the application that does not run has %v", baseID, got)
+		}
+		f.store.running = nil
+		if sent := f.command(fmt.Sprintf(`startDocument (%s, result, null, 0)`, baseID)); slices.ContainsFunc(sent, isRequest) {
+			t.Errorf("startDocument of the added document asked for %v", sent)
+		}
+		f.command(fmt.Sprintf("removeApplication (%s, %s)", baseID, appA))
+		f.command(fmt.Sprintf(`addApplication (%s, "main.ncl", %s, null, null)`, baseID, appA))
+		if got := files(f, contextA); len(got) != 0 {
+			t.Errorf("%s: files %v after the application was removed", baseID, got)
+		}
+	}
+	f := newTuned(t)
+	f.command(fmt.Sprintf(`addDocument (%s, "%s")`, contextB, uri))
+	f.run(appA)
+	f.step()
+	if len(files(f, contextA)) != 0 || len(files(f, contextB)) != 0 {
+		t.Error("the document of base B is a file before its application runs")
+	}
+	f.run(appB)
+	f.step()
+	if got := files(f, contextB); !slices.Equal(got, want) {
+		t.Errorf("files %v once the application runs", got)
+	}
+}
+
+func isRequest(message string) bool {
+	return strings.HasPrefix(message, topics.StartRequest()) || strings.HasPrefix(message, topics.EndRequest())
+}
+
+// A file that only an added document needs does not hold the start of a
+// stored application.
+func TestAddedDocumentIsNoMinimumResource(t *testing.T) {
+	f := newTuned(t)
+	f.cache.states[contextA] = cache.State{Complete: true, Files: []string{"main.ncl"}}
+	f.bald(serviceID, entry(appA, contextA, "STORED_AUTOSTART"))
+	f.run(appA)
+	f.command(fmt.Sprintf(`addDocument (%s, "result.ncl")`, contextA))
+	app := f.store.bases[scid][contextA].Applications[0]
+	if len(app.Files) != 2 || !slices.Equal(app.MinResources, []string{"main.ncl"}) || !app.Completion {
+		t.Errorf("%+v", app)
+	}
+}
+
 func TestTuningOpensTheBasesAndLeavingClosesThem(t *testing.T) {
 	f := newTuned(t)
 	f.cache.states[contextA] = cache.State{Files: []string{"main.ncl"}, Missing: []string{"a.png"}}

@@ -154,6 +154,7 @@ func (m *Manager) closeBase(ctx context.Context, baseID string) error {
 	}
 	for _, closed := range closing {
 		m.open.states[closed] = stateClosed
+		m.forgetDocuments(func(document addedDocument) bool { return document.baseID == closed })
 		m.discard(ctx, m.open.contextID, closed)
 	}
 	return nil
@@ -196,16 +197,29 @@ func (m *Manager) saveBase(ctx context.Context, baseID string) error {
 	return nil
 }
 
-// The document is the entry point of an application the BALD signals.
+// The document is the entry point of an application the BALD signals or,
+// else, content for a <media> of the documents of the base (A.3.5): it is
+// among the files of an application and does not start by itself.
 func (m *Manager) addDocument(ctx context.Context, baseID string, command Command) error {
 	uris := uriList(command.Arguments[uriListParameter])
+	if len(uris) == 0 {
+		return errors.New("no document in URIList")
+	}
 	for _, entry := range m.signaled() {
 		if slices.Contains(uris, entry.entryPoint()) && m.reaches(baseID, entry.AppContextID) {
 			m.add(ctx, entry, addition{}, false)
 			return nil
 		}
 	}
-	return errors.New("no document of an application of the BALD in URIList")
+	for _, uri := range uris {
+		isAdded := slices.ContainsFunc(m.open.documents, func(other addedDocument) bool {
+			return other.baseID == baseID && other.uri == uri
+		})
+		if !isAdded {
+			m.open.documents = append(m.open.documents, addedDocument{baseID: baseID, uri: uri})
+		}
+	}
+	return nil
 }
 
 // The entry point of the application comes from the BALD.
@@ -242,6 +256,7 @@ func (m *Manager) removeApplication(ctx context.Context, baseID string, command 
 	m.removeDocuments(ctx, nestedID)
 	m.open.removedApps[app.AppID] = true
 	delete(m.open.added, app.AppID)
+	m.forgetDocuments(func(document addedDocument) bool { return document.appID == app.AppID })
 	m.announce(ctx, app.AppID, changeRemoved, false)
 	return nil
 }
@@ -408,6 +423,10 @@ func (m *Manager) running(ctx context.Context) (storage.App, bool) {
 		return storage.App{}, false
 	}
 	return running, found && running.ServiceContextID == m.open.contextID
+}
+
+func (m *Manager) forgetDocuments(isGone func(addedDocument) bool) {
+	m.open.documents = slices.DeleteFunc(m.open.documents, isGone)
 }
 
 // The application of a command and its base: by applicationId or, being

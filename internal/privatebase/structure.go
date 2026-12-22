@@ -81,6 +81,7 @@ func (m *Manager) openBases(ctx context.Context, entries []Entry,
 	persisted map[string]bool) map[string]storage.PrivateBase {
 	bases := map[string]storage.PrivateBase{}
 	states := map[string]cache.State{}
+	m.assignDocuments(ctx)
 	for _, entry := range entries {
 		baseID := entry.AppContextID
 		if m.open.removedBases[baseID] || m.open.removedApps[entry.AppID] {
@@ -112,7 +113,9 @@ func (m *Manager) openBases(ctx context.Context, entries []Entry,
 		if isClosed && !persisted[baseID] {
 			continue
 		}
-		addApplicationNode(bases, baseID, applicationOf(entry, content, addition, persisted[baseID]))
+		app := applicationOf(entry, content, addition, persisted[baseID])
+		m.addDocumentFiles(&app)
+		addApplicationNode(bases, baseID, app)
 	}
 	m.keepPersisted(bases, m.open.contextID, persisted)
 	for baseID, state := range m.open.states {
@@ -120,6 +123,36 @@ func (m *Manager) openBases(ctx context.Context, entries []Entry,
 	}
 	setPersistent(bases, m.open.contextID)
 	return bases
+}
+
+// The added documents without an application belong to the NCL one that runs,
+// when their base reaches it.
+func (m *Manager) assignDocuments(ctx context.Context) {
+	isUnassigned := func(document addedDocument) bool { return document.appID == "" }
+	if !slices.ContainsFunc(m.open.documents, isUnassigned) {
+		return
+	}
+	running, isRunning := m.running(ctx)
+	if !isRunning || running.AppType != nclAppType {
+		return
+	}
+	for i, document := range m.open.documents {
+		if _, _, isReached := m.find(document.baseID, running.AppID); isReached && isUnassigned(document) {
+			m.open.documents[i].appID = running.AppID
+		}
+	}
+}
+
+// The files of the documents added to the application join its files, not
+// the ones it needs to start.
+func (m *Manager) addDocumentFiles(app *storage.PrivateApplication) {
+	for _, document := range m.open.documents {
+		isListed := slices.ContainsFunc(app.Files, func(file storage.PrivateFile) bool { return file.URI == document.uri })
+		if document.appID != app.AppID || isListed {
+			continue
+		}
+		app.Files = append(app.Files, storage.PrivateFile{URI: document.uri})
+	}
 }
 
 // The bases of a service that is not tuned: closed, with the persisted
