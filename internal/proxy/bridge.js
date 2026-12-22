@@ -1,7 +1,8 @@
 // Bridge of the platform in every HTML document of a broadcaster application:
-// the keys, the media time and the stream events the platform sends by
-// postMessage are dispatched on the document (ABNT NBR 25608, B.5.1). A
-// BrowserBack that no handler cancels goes back to the platform.
+// the keys, the playback events (media-player) and the stream events
+// (dash-stream) the platform sends by postMessage are dispatched on the
+// document (ABNT NBR 25608, B.5.1, Tables C.28 and C.36). A BrowserBack that
+// no handler cancels goes back to the platform.
 (function () {
     const EVENT_TYPE = 'tv30-aop-event';
     const BACK_TYPE = 'tv30-aop-back';
@@ -31,8 +32,8 @@
                     dispatchKey(message.key, e.origin);
                 }
                 break;
-            case 'timeupdate':
-            case 'stream_event':
+            case 'media-player':
+            case 'dash-stream':
                 document.dispatchEvent(new CustomEvent(message.event, { detail: message.detail }));
                 break;
             default:
