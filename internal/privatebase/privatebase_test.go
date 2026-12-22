@@ -416,10 +416,41 @@ func TestStartTimeAndInterface(t *testing.T) {
 	f.manager.Receive(nodes, []byte(`[]`))
 	f.manager.Receive(nodes, []byte(`[]`))
 	edit := topics.DocEdit(scid, appA)
-	want := []string{edit + ` {"command":"stopDocument","documentId":"` + appA + `"}`,
-		edit + ` {"command":"startDocument","documentId":"` + appA + `","interfaceId":"p1"}`}
+	want := []string{edit + ` {"command":"stopDocument"}`,
+		edit + ` {"command":"startDocument","interfaceId":"p1"}`}
 	if !slices.Equal(f.publisher.messages, want) {
 		t.Fatalf("published %v", f.publisher.messages)
+	}
+}
+
+func TestPastStartTimeReachesTheFormatter(t *testing.T) {
+	past := t0.Add(-30 * time.Second).Format(time.RFC3339)
+	restart := func(parameters string) []string {
+		edit := topics.DocEdit(scid, appA)
+		return []string{edit + ` {"command":"stopDocument"}`,
+			edit + ` {"command":"startDocument",` + parameters + `}`}
+	}
+	cases := []struct {
+		name, arguments string
+		want            []string
+	}{
+		{"past", ", , " + past, restart(`"startTime":"` + past + `"`)},
+		{"past and interface", ", p1, " + past, restart(`"interfaceId":"p1","startTime":"` + past + `"`)},
+		{"zero", ", , 0", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTuned(t)
+			got := f.command("startDocument (" + scid + ", " + appA + c.arguments + ")")
+			if !slices.Equal(got, []string{request(topics.StartRequest(), appA)}) {
+				t.Fatalf("published %v", got)
+			}
+			f.publisher.messages = nil
+			f.manager.Receive("aop/"+scid+"/"+appA+"/doc/nodes", []byte(`[]`))
+			if !slices.Equal(f.publisher.messages, c.want) {
+				t.Fatalf("published %v, want %v", f.publisher.messages, c.want)
+			}
+		})
 	}
 }
 

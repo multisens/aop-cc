@@ -275,7 +275,11 @@ func (m *Manager) persistApplication(ctx context.Context, baseID string, app sto
 // document of the one that runs, by the formatter.
 func (m *Manager) startDocument(ctx context.Context, baseID string, command Command) error {
 	start := command.Arguments[startTimeParameter]
-	if start != "" && start != zeroStartTime {
+	if start == zeroStartTime {
+		command = immediate(command)
+		start = ""
+	}
+	if start != "" {
 		at, err := startInstant(start)
 		if err != nil {
 			return err
@@ -284,7 +288,6 @@ func (m *Manager) startDocument(ctx context.Context, baseID string, command Comm
 			m.enqueue(immediate(command), at)
 			return nil
 		}
-		slog.Warn("document started from its beginning: startTime is past", "startTime", start)
 	}
 	nestedID, app, found := m.application(ctx, baseID, command)
 	if !found {
@@ -294,14 +297,15 @@ func (m *Manager) startDocument(ctx context.Context, baseID string, command Comm
 		return errors.New("private base not active")
 	}
 	if running, isRunning := m.running(ctx); isRunning && running.AppID == app.AppID {
-		return m.editDocument(ctx, baseID, immediate(command))
+		return m.editDocument(ctx, baseID, command)
 	}
 	m.open.startAt = nil
-	if command.Arguments[interfaceIDParameter] != "" {
-		m.open.startAt = &interfaceStart{
+	if command.Arguments[interfaceIDParameter] != "" || start != "" {
+		m.open.startAt = &documentStart{
 			appID:       app.AppID,
-			documentID:  command.Arguments[documentIDParameter],
+			documentID:  documentOf(command, app.AppID),
 			interfaceID: command.Arguments[interfaceIDParameter],
+			startTime:   start,
 		}
 	}
 	m.requestApplication(ctx, topics.StartRequest(), app.AppID)
@@ -328,8 +332,10 @@ func (m *Manager) editDocument(ctx context.Context, baseID string, command Comma
 		return errors.New("application running is not an NCL one")
 	}
 	message := map[string]any{"command": command.Name}
+	setPresent(message, documentIDParameter, documentOf(command, running.AppID))
 	for name, argument := range command.Arguments {
 		switch {
+		case name == documentIDParameter:
 		case name == baseIDParameter || argument == "" && name != valueParameter:
 		case name == uriListParameter:
 			message[name] = uriList(argument)
@@ -342,7 +348,8 @@ func (m *Manager) editDocument(ctx context.Context, baseID string, command Comma
 }
 
 // The formatter has the document of the application started by
-// startDocument: it goes to the interface of the command.
+// startDocument: it starts again from the interface and the instant of the
+// command.
 func (m *Manager) receiveNodes(doc topics.DocTopic, payload []byte) {
 	start := m.open.startAt
 	if start == nil || len(payload) == 0 || doc.Service != m.open.contextID || doc.App != start.appID {
@@ -350,11 +357,29 @@ func (m *Manager) receiveNodes(doc topics.DocTopic, payload []byte) {
 	}
 	m.open.startAt = nil
 	for _, name := range []string{stopDocument, startDocument} {
-		message := map[string]any{"command": name, documentIDParameter: start.documentID}
+		message := map[string]any{"command": name}
+		setPresent(message, documentIDParameter, start.documentID)
 		if name == startDocument {
-			message[interfaceIDParameter] = start.interfaceID
+			setPresent(message, interfaceIDParameter, start.interfaceID)
+			setPresent(message, startTimeParameter, start.startTime)
 		}
 		m.publish(context.Background(), topics.DocEdit(doc.Service, doc.App), message)
+	}
+}
+
+// The documentId for the formatter, which knows the id of the document only:
+// none when it is the @appId (Table A.39).
+func documentOf(command Command, appID string) string {
+	documentID := command.Arguments[documentIDParameter]
+	if documentID == appID {
+		return ""
+	}
+	return documentID
+}
+
+func setPresent(message map[string]any, name string, value string) {
+	if value != "" {
+		message[name] = value
 	}
 }
 

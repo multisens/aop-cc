@@ -85,8 +85,9 @@ type service struct {
 	removedBases map[string]bool
 	removedApps  map[string]bool
 	added        map[string]addition
-	// The document to start from an interface once its application runs.
-	startAt *interfaceStart
+	// The document to start from an interface or a past instant once its
+	// application runs.
+	startAt *documentStart
 	// The Last-Modified, in milliseconds, of each object of the carousel, by
 	// its Content-Location.
 	versions map[string]int64
@@ -100,10 +101,11 @@ type addition struct {
 	persist      bool
 }
 
-type interfaceStart struct {
+type documentStart struct {
 	appID       string
 	documentID  string
 	interfaceID string
+	startTime   string
 }
 
 // A command and the instant it is for.
