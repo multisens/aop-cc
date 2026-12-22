@@ -22,21 +22,20 @@ type fakePublisher struct {
 type fakeStore struct {
 	bases     map[string]map[string]storage.PrivateBase
 	persisted []string
-	discarded []string
 	running   *storage.App
-	documents map[string]storage.EditedDocument
+	documents map[string]storage.BaseDocument
 }
 
 type fakeCache struct {
 	states map[string]cache.State
 }
 
-type fakeFetcher map[string]string
+type fakeReader map[string]string
 
 var testOrigins = proxy.Origins{AppsDomain: "apps.localhost", PublicPort: 8080}
 
 type fixture struct {
-	files     fakeFetcher
+	files     fakeReader
 	manager   *Manager
 	publisher *fakePublisher
 	store     *fakeStore
@@ -92,7 +91,6 @@ func (s *fakeStore) PersistedContexts(ctx context.Context) ([]string, error) {
 }
 
 func (s *fakeStore) PrivateBaseDocumentsRemove(ctx context.Context, appContextID string) error {
-	s.discarded = append(s.discarded, appContextID)
 	for key := range s.documents {
 		if strings.HasPrefix(key, appContextID+" ") {
 			delete(s.documents, key)
@@ -101,13 +99,29 @@ func (s *fakeStore) PrivateBaseDocumentsRemove(ctx context.Context, appContextID
 	return nil
 }
 
+func (s *fakeStore) PrivateBaseDocumentRemove(ctx context.Context, appContextID string, name string) error {
+	delete(s.documents, appContextID+" "+name)
+	return nil
+}
+
+func (s *fakeStore) PrivateBaseDocuments(ctx context.Context, appContextID string) (map[string]storage.BaseDocument,
+	error) {
+	documents := map[string]storage.BaseDocument{}
+	for key, document := range s.documents {
+		if name, found := strings.CutPrefix(key, appContextID+" "); found {
+			documents[name] = document
+		}
+	}
+	return documents, nil
+}
+
 func (s *fakeStore) PrivateBaseDocumentWrite(ctx context.Context, appContextID string, appID string,
-	document storage.EditedDocument, now time.Time, quota storage.Quota) (bool, storage.Evicted, error) {
+	document storage.BaseDocument, now time.Time, quota storage.Quota) (bool, storage.Evicted, error) {
 	s.documents[appContextID+" "+appID] = document
 	return true, storage.Evicted{}, nil
 }
 
-func (s *fakeStore) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.EditedDocument,
+func (s *fakeStore) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.BaseDocument,
 	bool, error) {
 	document, found := s.documents[appContextID+" "+appID]
 	return document, found, nil
@@ -128,9 +142,9 @@ func (c *fakeCache) State(ctx context.Context, appContextID string) (cache.State
 func newTuned(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{
-		files:     fakeFetcher{},
+		files:     fakeReader{},
 		publisher: &fakePublisher{},
-		store:     &fakeStore{bases: map[string]map[string]storage.PrivateBase{}, documents: map[string]storage.EditedDocument{}},
+		store:     &fakeStore{bases: map[string]map[string]storage.PrivateBase{}, documents: map[string]storage.BaseDocument{}},
 		cache:     &fakeCache{states: map[string]cache.State{}},
 		clock:     t0,
 	}
@@ -268,12 +282,12 @@ func TestAddedDocumentIsAFileOfTheApplication(t *testing.T) {
 	}
 }
 
-func (f fakeFetcher) Fetch(ctx context.Context, url string) (storage.CachedFile, error) {
+func (f fakeReader) Read(ctx context.Context, url string) ([]byte, error) {
 	body, found := f[url]
 	if !found {
-		return storage.CachedFile{}, fmt.Errorf("GET %s: 404", url)
+		return nil, fmt.Errorf("GET %s: 404", url)
 	}
-	return storage.CachedFile{Body: []byte(body)}, nil
+	return []byte(body), nil
 }
 
 // A.3.22.2, Table A.38: removeDocument removes the document it names, and
@@ -321,6 +335,51 @@ func TestDocumentIsKnownByTheIdOfItsNcl(t *testing.T) {
 	}
 }
 
+// A.3.22.2, Table A.38: saveDocument stops the document and keeps it alone,
+// with files of the application missing.
+func TestSavedDocumentStaysWhenTheBaseCloses(t *testing.T) {
+	f := newTuned(t)
+	origin := testOrigins.ContextOrigin(contextA)
+	f.files[origin+"/main.ncl"] = `<ncl id="poll"/>`
+	f.files[origin+"/result.ncl"] = `<ncl id="result"/>`
+	f.files[origin+"/other.ncl"] = `<ncl id="other"/>`
+	f.run(appA)
+	f.command(fmt.Sprintf(`addDocument (%s, "result.ncl, other.ncl")`, scid))
+	if got := f.command(fmt.Sprintf("saveDocument (%s, result)", scid)); len(got) != 0 {
+		t.Fatalf("saving a content published %v", got)
+	}
+	edited := `{"command":"addNode","outcome":"applied","document":"<ncl id=\"poll\"><body/></ncl>"}`
+	f.manager.Receive("aop/"+scid+"/"+appA+"/doc/edit/result", []byte(edited))
+	end := request(topics.EndRequest(), appA)
+	if got := f.command(fmt.Sprintf("saveDocument (%s, poll)", scid)); !slices.Equal(got, []string{end}) {
+		t.Fatalf("saveDocument published %v", got)
+	}
+	if len(f.store.persisted) != 0 {
+		t.Fatalf("applications persisted: %v", f.store.persisted)
+	}
+	f.tune(otherID)
+	main, content := f.store.documents[contextA+" "+appA], f.store.documents[contextA+" result.ncl"]
+	if len(f.store.documents) != 2 || main.Document != `<ncl id="poll"><body/></ncl>` || !content.Content {
+		t.Fatalf("documents after closing: %v", f.store.documents)
+	}
+	f.tune(serviceID)
+	f.run(appA)
+	f.step()
+	uris := []string{}
+	for _, app := range f.store.bases[scid][contextA].Applications {
+		for _, file := range app.Files {
+			uris = append(uris, file.URI)
+		}
+	}
+	if !slices.Equal(uris, []string{"result.ncl"}) {
+		t.Fatalf("files after reopening: %v", uris)
+	}
+	f.command(fmt.Sprintf("removeDocument (%s, result)", scid))
+	if _, isKept := f.store.documents[contextA+" result.ncl"]; isKept {
+		t.Fatal("saved document kept after its removal")
+	}
+}
+
 func isRequest(message string) bool {
 	return strings.HasPrefix(message, topics.StartRequest()) || strings.HasPrefix(message, topics.EndRequest())
 }
@@ -352,6 +411,7 @@ func TestTuningOpensTheBasesAndLeavingClosesThem(t *testing.T) {
 	if !slices.Equal(app.Files, want) || app.Completion || app.Persistent || app.EntryPoint != "main.ncl" {
 		t.Fatalf("application %+v", app)
 	}
+	f.store.documents[contextA+" "+appA] = storage.BaseDocument{Document: "<ncl/>"}
 	f.tune(otherID)
 	if f.state(scid) != stateClosed || f.state(contextA) != stateClosed || len(f.apps(scid, contextA)) != 0 {
 		t.Fatalf("bases %+v", f.store.bases[scid])
@@ -359,9 +419,8 @@ func TestTuningOpensTheBasesAndLeavingClosesThem(t *testing.T) {
 	if f.store.bases[otherScid][otherScid].State != stateActive {
 		t.Fatalf("bases %+v", f.store.bases[otherScid])
 	}
-	slices.Sort(f.store.discarded)
-	if !slices.Equal(f.store.discarded, []string{contextA, contextB}) {
-		t.Fatalf("discarded %v", f.store.discarded)
+	if len(f.store.documents) != 0 {
+		t.Fatalf("edited documents kept: %v", f.store.documents)
 	}
 }
 

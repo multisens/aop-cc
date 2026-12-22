@@ -33,9 +33,11 @@ type Store interface {
 	PrivateBaseContexts(ctx context.Context) ([]string, error)
 	PrivateBasePersist(ctx context.Context, appContextID string) error
 	PersistedContexts(ctx context.Context) ([]string, error)
-	PrivateBaseDocumentWrite(ctx context.Context, appContextID string, appID string, document storage.EditedDocument,
+	PrivateBaseDocumentWrite(ctx context.Context, appContextID string, name string, document storage.BaseDocument,
 		now time.Time, quota storage.Quota) (bool, storage.Evicted, error)
-	PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.EditedDocument, bool, error)
+	PrivateBaseDocument(ctx context.Context, appContextID string, name string) (storage.BaseDocument, bool, error)
+	PrivateBaseDocuments(ctx context.Context, appContextID string) (map[string]storage.BaseDocument, error)
+	PrivateBaseDocumentRemove(ctx context.Context, appContextID string, name string) error
 	PrivateBaseDocumentsRemove(ctx context.Context, appContextID string) error
 	CurrentAppRead(ctx context.Context) (storage.App, bool, error)
 }
@@ -46,9 +48,9 @@ type CacheReader interface {
 	State(ctx context.Context, appContextID string) (cache.State, error)
 }
 
-// Fetcher gets a file from the object proxy, by the URL of its origin.
-type Fetcher interface {
-	Fetch(ctx context.Context, url string) (storage.CachedFile, error)
+// Reader reads a file from the object proxy, by the URL of its origin.
+type Reader interface {
+	Read(ctx context.Context, url string) ([]byte, error)
 }
 
 // Manager keeps what it subscribes to, the bases of the tuned service and
@@ -57,7 +59,7 @@ type Manager struct {
 	publisher Publisher
 	store     Store
 	cache     CacheReader
-	fetcher   Fetcher
+	reader    Reader
 	origins   proxy.Origins
 	quota     storage.Quota
 	now       func() time.Time
@@ -168,13 +170,13 @@ const (
 const idleWait = time.Hour
 
 // New gives a Manager without anything received.
-func New(publisher Publisher, store Store, cacheReader CacheReader, fetcher Fetcher, origins proxy.Origins,
+func New(publisher Publisher, store Store, cacheReader CacheReader, reader Reader, origins proxy.Origins,
 	quota storage.Quota, now func() time.Time) *Manager {
 	return &Manager{
 		publisher: publisher,
 		store:     store,
 		cache:     cacheReader,
-		fetcher:   fetcher,
+		reader:    reader,
 		origins:   origins,
 		quota:     quota,
 		now:       now,
@@ -329,7 +331,7 @@ func (m *Manager) followTuning(ctx context.Context) {
 	}
 }
 
-// The edited documents of a base are not persistent unless its
+// The documents of a base are not persistent unless they are saved or its
 // applications are; the default base has none of its own.
 func (m *Manager) discard(ctx context.Context, contextID string, baseID string) {
 	if baseID == contextID {
@@ -339,7 +341,36 @@ func (m *Manager) discard(ctx context.Context, contextID string, baseID string) 
 	if err != nil || persisted[baseID] {
 		return
 	}
-	m.removeDocuments(ctx, baseID)
+	documents, err := m.store.PrivateBaseDocuments(ctx, baseID)
+	if err != nil {
+		slog.Error("documents of a private base not read", "baseId", baseID, "error", err)
+		return
+	}
+	for name, document := range documents {
+		if !document.Saved {
+			m.removeStored(ctx, baseID, name)
+		}
+	}
+}
+
+func (m *Manager) removeStored(ctx context.Context, baseID string, name string) {
+	if err := m.store.PrivateBaseDocumentRemove(ctx, baseID, name); err != nil {
+		slog.Error("document not removed", "baseId", baseID, "name", name, "error", err)
+	}
+}
+
+// A base that opens has the documents saved in it.
+func (m *Manager) restoreDocuments(ctx context.Context, baseID string) {
+	documents, err := m.store.PrivateBaseDocuments(ctx, baseID)
+	if err != nil {
+		slog.Error("documents of a private base not read", "baseId", baseID, "error", err)
+		return
+	}
+	for name, document := range documents {
+		if document.Content {
+			m.addContent(baseID, name)
+		}
+	}
 }
 
 func (m *Manager) removeDocuments(ctx context.Context, baseID string) {

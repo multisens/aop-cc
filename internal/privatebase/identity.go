@@ -19,7 +19,12 @@ func (m *Manager) applicationOfDocument(ctx context.Context, baseID string, docu
 	storage.PrivateApplication, bool) {
 	for _, nestedID := range m.reachedFrom(baseID) {
 		for _, app := range m.written[m.open.contextID][nestedID].Applications {
-			if m.hasDocumentID(ctx, nestedID, app, app.EntryPoint, documentID) {
+			body, err := m.readDocument(ctx, nestedID, app, app.EntryPoint)
+			if err != nil {
+				slog.Info("document of the private base not read", "uri", app.EntryPoint, "error", err)
+				continue
+			}
+			if nclID(body) == documentID {
 				return nestedID, app, true
 			}
 		}
@@ -27,33 +32,50 @@ func (m *Manager) applicationOfDocument(ctx context.Context, baseID string, docu
 	return "", storage.PrivateApplication{}, false
 }
 
-// Whether the document added by command has the id: it is read from the
-// origin of its application or, without one, of those its base reaches.
-func (m *Manager) isDocument(ctx context.Context, document addedDocument, documentID string) bool {
+// The document added by command, when it has the id, and the base it was
+// read from: that of its application or, without one, of those its base
+// reaches.
+func (m *Manager) contentOfID(ctx context.Context, document addedDocument, documentID string) (string, []byte, bool) {
 	for _, nestedID := range m.reachedFrom(document.baseID) {
 		for _, app := range m.written[m.open.contextID][nestedID].Applications {
-			isOwner := document.appID == "" || document.appID == app.AppID
-			if isOwner && m.hasDocumentID(ctx, nestedID, app, document.uri, documentID) {
-				return true
+			if document.appID != "" && document.appID != app.AppID {
+				continue
+			}
+			body, err := m.readDocument(ctx, nestedID, app, document.uri)
+			if err != nil {
+				slog.Info("document of the private base not read", "uri", document.uri, "error", err)
+				continue
+			}
+			if nclID(body) == documentID {
+				return nestedID, body, true
 			}
 		}
 	}
-	return false
+	return "", nil, false
 }
 
-func (m *Manager) hasDocumentID(ctx context.Context, appContextID string, app storage.PrivateApplication, uri string,
-	documentID string) bool {
+// The document added by command is in the base or in an application the base
+// reaches.
+func (m *Manager) reachesDocument(baseID string, document addedDocument) bool {
+	_, _, isOfApplication := m.find(baseID, document.appID)
+	return isOfApplication || m.reaches(baseID, document.baseID)
+}
+
+// The file of an NCL document, from the origin of its application.
+func (m *Manager) readDocument(ctx context.Context, appContextID string, app storage.PrivateApplication, uri string) (
+	[]byte, error) {
 	address, err := m.documentURL(appContextID, app.EntryPoint, uri)
 	if err != nil {
-		slog.Info("document of the private base not read", "uri", uri, "error", err)
-		return false
+		return nil, err
 	}
-	file, err := m.fetcher.Fetch(ctx, address)
+	body, err := m.reader.Read(ctx, address)
 	if err != nil {
-		slog.Info("document of the private base not read", "uri", uri, "error", err)
-		return false
+		return nil, err
 	}
-	return nclID(file.Body) == documentID
+	if nclID(body) == "" {
+		return nil, errors.New("not an NCL document with an id")
+	}
+	return body, nil
 }
 
 // The URL of a document in the origin of its application: under the context

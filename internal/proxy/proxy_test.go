@@ -150,9 +150,9 @@ func (o *fakeOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d fakeDocuments) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (
-	storage.EditedDocument, bool, error) {
+	storage.BaseDocument, bool, error) {
 	document, found := d[appContextID+" "+appID]
-	return storage.EditedDocument{Document: document}, found, nil
+	return storage.BaseDocument{Document: document}, found, nil
 }
 
 func (o *fakeOrigin) count(path string) int {
@@ -795,6 +795,13 @@ func TestEntryPointOfAnEditedNclApplicationIsTheDocumentOfItsBase(t *testing.T) 
 			page.Header().Get("Content-Type") != "application/x-ncl+xml" {
 			t.Fatalf("edited document: %d %q %q", page.Code, page.Body.String(), page.Header().Get("Content-Type"))
 		}
+	}
+	if missing := f.getApp(contextA, "/result.ncl"); missing.Code != http.StatusNotFound {
+		t.Fatalf("document that is not in the base: %d", missing.Code)
+	}
+	f.documents[contextA+" result.ncl"] = `<ncl id="result"/>`
+	if saved := f.getApp(contextA, "/result.ncl"); saved.Body.String() != `<ncl id="result"/>` {
+		t.Fatalf("saved document out of the carousel: %d %q", saved.Code, saved.Body.String())
 	}
 	if other := f.getApp(contextA, "/nota.txt"); other.Body.String() == "<html/>" {
 		t.Fatal("document of an HTML5 application served")

@@ -151,7 +151,9 @@ func (p *Proxy) serveCached(w http.ResponseWriter, r *http.Request, appContextID
 		return
 	}
 	if !found {
-		http.Error(w, reason, http.StatusNotFound)
+		if !p.serveStored(w, r, appContextID, location) {
+			http.Error(w, reason, http.StatusNotFound)
+		}
 		return
 	}
 	header := w.Header()

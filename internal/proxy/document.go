@@ -60,9 +60,16 @@ func (p *Proxy) serveEdited(w http.ResponseWriter, r *http.Request, label string
 	if !found {
 		return false
 	}
-	edited, found, err := p.documents.PrivateBaseDocument(r.Context(), app.appContextID, app.appID)
+	return p.serveStored(w, r, app.appContextID, app.appID)
+}
+
+// Serves a document the private base keeps: that of an application, by its
+// appId, or one saved as content, by its Content-Location (Table A.38);
+// false when there is none.
+func (p *Proxy) serveStored(w http.ResponseWriter, r *http.Request, appContextID string, name string) bool {
+	stored, found, err := p.documents.PrivateBaseDocument(r.Context(), appContextID, name)
 	if err != nil {
-		slog.Error("edited document not read; the original is served", "appId", app.appID, "error", err)
+		slog.Error("document of the private base not read", "name", name, "error", err)
 		return false
 	}
 	if !found {
@@ -72,7 +79,7 @@ func (p *Proxy) serveEdited(w http.ResponseWriter, r *http.Request, label string
 	header.Set("Content-Type", nclContentType)
 	header.Set("Access-Control-Allow-Origin", "*")
 	header.Set("Cache-Control", noCache)
-	header.Set("Content-Length", strconv.Itoa(len(edited.Document)))
-	writeBody(w, r, http.StatusOK, []byte(edited.Document))
+	header.Set("Content-Length", strconv.Itoa(len(stored.Document)))
+	writeBody(w, r, http.StatusOK, []byte(stored.Document))
 	return true
 }

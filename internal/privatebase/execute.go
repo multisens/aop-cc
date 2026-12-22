@@ -83,7 +83,7 @@ func (m *Manager) execute(ctx context.Context, command Command) error {
 	}
 	switch command.Name {
 	case openBase:
-		m.openBase(baseID, isOpen)
+		m.openBase(ctx, baseID, isOpen)
 	case activateBase:
 		m.activateBase(baseID)
 	case deactivateBase:
@@ -102,7 +102,9 @@ func (m *Manager) execute(ctx context.Context, command Command) error {
 		return m.removeDocument(ctx, baseID, command)
 	case removeApplication:
 		return m.removeApplication(ctx, baseID, command)
-	case saveApplication, saveDocument:
+	case saveDocument:
+		return m.saveDocument(ctx, baseID, command)
+	case saveApplication:
 		return m.saveApplication(ctx, baseID, command)
 	case startDocument:
 		return m.startDocument(ctx, baseID, command)
@@ -114,10 +116,11 @@ func (m *Manager) execute(ctx context.Context, command Command) error {
 	return nil
 }
 
-func (m *Manager) openBase(baseID string, isOpen bool) {
+func (m *Manager) openBase(ctx context.Context, baseID string, isOpen bool) {
 	delete(m.open.removedBases, baseID)
 	if !isOpen {
 		m.open.states[baseID] = stateOpen
+		m.restoreDocuments(ctx, baseID)
 	}
 }
 
@@ -215,14 +218,18 @@ func (m *Manager) addDocument(ctx context.Context, baseID string, command Comman
 		}
 	}
 	for _, uri := range uris {
-		isAdded := slices.ContainsFunc(m.open.documents, func(other addedDocument) bool {
-			return other.baseID == baseID && other.uri == uri
-		})
-		if !isAdded {
-			m.open.documents = append(m.open.documents, addedDocument{baseID: baseID, uri: uri})
-		}
+		m.addContent(baseID, uri)
 	}
 	return nil
+}
+
+func (m *Manager) addContent(baseID string, uri string) {
+	isAdded := slices.ContainsFunc(m.open.documents, func(other addedDocument) bool {
+		return other.baseID == baseID && other.uri == uri
+	})
+	if !isAdded {
+		m.open.documents = append(m.open.documents, addedDocument{baseID: baseID, uri: uri})
+	}
 }
 
 // The entry point of the application comes from the BALD.
@@ -272,9 +279,14 @@ func (m *Manager) removeDocument(ctx context.Context, baseID string, command Com
 	}
 	count := len(m.open.documents)
 	m.forgetDocuments(func(document addedDocument) bool {
-		_, _, isOfApplication := m.find(baseID, document.appID)
-		isReached := isOfApplication || m.reaches(baseID, document.baseID)
-		return isReached && m.isDocument(ctx, document, command.Arguments[documentIDParameter])
+		if !m.reachesDocument(baseID, document) {
+			return false
+		}
+		nestedID, _, isNamed := m.contentOfID(ctx, document, command.Arguments[documentIDParameter])
+		if isNamed {
+			m.removeStored(ctx, nestedID, document.uri)
+		}
+		return isNamed
 	})
 	if len(m.open.documents) == count {
 		return errors.New("document not in the private base")

@@ -41,7 +41,7 @@ type CacheReader interface {
 // DocumentReader reads the document of an application that the editing
 // commands of its service changed; false when there is none.
 type DocumentReader interface {
-	PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.EditedDocument, bool, error)
+	PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (storage.BaseDocument, bool, error)
 }
 
 // Origins are where the browser reaches the proxy: the domain of the

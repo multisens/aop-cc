@@ -104,24 +104,44 @@ func NewProxyFetcher(base *url.URL) *ProxyFetcher {
 // Fetch gets the object of the URL of an object event; only 200 is an
 // object.
 func (f *ProxyFetcher) Fetch(ctx context.Context, eventURL string) (storage.CachedFile, error) {
-	parsed, err := url.Parse(eventURL)
-	if err != nil {
-		return storage.CachedFile{}, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, f.base.JoinPath(parsed.Path).String(), nil)
-	if err != nil {
-		return storage.CachedFile{}, err
-	}
-	request.Host = parsed.Host
-	response, err := f.http.Do(request)
+	response, err := f.get(ctx, eventURL)
 	if err != nil {
 		return storage.CachedFile{}, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return storage.CachedFile{}, fmt.Errorf("GET %s: %d", eventURL, response.StatusCode)
-	}
 	return cachedFile(response)
+}
+
+// Read gets the content of a URL of the proxy, with or without a
+// Last-Modified.
+func (f *ProxyFetcher) Read(ctx context.Context, fileURL string) ([]byte, error) {
+	response, err := f.get(ctx, fileURL)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	return io.ReadAll(response.Body)
+}
+
+func (f *ProxyFetcher) get(ctx context.Context, fileURL string) (*http.Response, error) {
+	parsed, err := url.Parse(fileURL)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, f.base.JoinPath(parsed.Path).String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Host = parsed.Host
+	response, err := f.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, fmt.Errorf("GET %s: %d", fileURL, response.StatusCode)
+	}
+	return response, nil
 }
 
 func (c *Cache) serveFile(w http.ResponseWriter, r *http.Request) {

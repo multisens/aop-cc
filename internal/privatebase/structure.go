@@ -95,6 +95,7 @@ func (m *Manager) openBases(ctx context.Context, entries []Entry,
 		}
 		if m.open.states[baseID] == "" {
 			m.open.states[baseID] = stateOpen
+			m.restoreDocuments(ctx, baseID)
 		}
 		content, asked := states[baseID]
 		if !asked {

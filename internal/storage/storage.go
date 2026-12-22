@@ -84,13 +84,17 @@ type PrivateFile struct {
 	Completion int    `json:"completion"`
 }
 
-// EditedDocument is the NCL document of an application with the results of
-// the editing commands of its service (ABNT NBR 25608, A.3.22.2).
-// LastModified is that of the original in the carousel, in milliseconds; 0
-// for one by broadband.
-type EditedDocument struct {
+// BaseDocument is an NCL document a private base keeps (ABNT NBR 25608,
+// A.3.22.2): that of the entry point of an application, by its appId, with
+// the results of the editing commands of its service, or one added as
+// content, by its URI. LastModified is that of the original in the carousel,
+// in milliseconds; 0 for one by broadband. A Saved one stays when the base
+// closes.
+type BaseDocument struct {
 	LastModified int64  `json:"lastModified"`
 	Document     string `json:"document"`
+	Saved        bool   `json:"saved"`
+	Content      bool   `json:"content"`
 }
 
 // CacheUsage is the use of the Application Context Cache, in bytes: by DTV
@@ -454,38 +458,61 @@ func (s *Store) PersistedContexts(ctx context.Context) ([]string, error) {
 	return s.client.SMembers(ctx, persistedKey).Result()
 }
 
-// PrivateBaseDocumentWrite keeps the edited document of an application;
+// PrivateBaseDocumentWrite keeps a document of a private base by its name;
 // false when the quota or the total refuses it.
-func (s *Store) PrivateBaseDocumentWrite(ctx context.Context, appContextID string, appID string,
-	document EditedDocument, now time.Time, quota Quota) (bool, Evicted, error) {
+func (s *Store) PrivateBaseDocumentWrite(ctx context.Context, appContextID string, name string,
+	document BaseDocument, now time.Time, quota Quota) (bool, Evicted, error) {
 	encoded, err := json.Marshal(document)
 	if err != nil {
 		return false, Evicted{}, err
 	}
-	values := []interface{}{appContextID, appID, millis(now), strconv.FormatInt(quota.ByService, 10),
+	values := []interface{}{appContextID, name, millis(now), strconv.FormatInt(quota.ByService, 10),
 		string(encoded)}
 	return s.memoryWrite(ctx, "tv30_private_base_document_write", values)
 }
 
-// PrivateBaseDocument reads the edited document of an application; false
-// when there is none.
-func (s *Store) PrivateBaseDocument(ctx context.Context, appContextID string, appID string) (EditedDocument, bool,
+// PrivateBaseDocuments reads the documents of an Application Context ID, by
+// name.
+func (s *Store) PrivateBaseDocuments(ctx context.Context, appContextID string) (map[string]BaseDocument, error) {
+	fields, err := s.client.HGetAll(ctx, documentsKeyPrefix+appContextID).Result()
+	if err != nil {
+		return nil, err
+	}
+	documents := map[string]BaseDocument{}
+	for name, encoded := range fields {
+		var document BaseDocument
+		if err := json.Unmarshal([]byte(encoded), &document); err != nil {
+			return nil, fmt.Errorf("document %s: %w", name, err)
+		}
+		documents[name] = document
+	}
+	return documents, nil
+}
+
+// PrivateBaseDocument reads a document by its name; false when there is
+// none.
+func (s *Store) PrivateBaseDocument(ctx context.Context, appContextID string, name string) (BaseDocument, bool,
 	error) {
-	encoded, err := s.client.HGet(ctx, documentsKeyPrefix+appContextID, appID).Result()
+	encoded, err := s.client.HGet(ctx, documentsKeyPrefix+appContextID, name).Result()
 	if errors.Is(err, redis.Nil) {
-		return EditedDocument{}, false, nil
+		return BaseDocument{}, false, nil
 	}
 	if err != nil {
-		return EditedDocument{}, false, err
+		return BaseDocument{}, false, err
 	}
-	var document EditedDocument
+	var document BaseDocument
 	if err := json.Unmarshal([]byte(encoded), &document); err != nil {
-		return EditedDocument{}, false, fmt.Errorf("edited document of %s: %w", appID, err)
+		return BaseDocument{}, false, fmt.Errorf("document %s: %w", name, err)
 	}
 	return document, true, nil
 }
 
-// PrivateBaseDocumentsRemove removes the edited documents of the
+// PrivateBaseDocumentRemove removes a document by its name.
+func (s *Store) PrivateBaseDocumentRemove(ctx context.Context, appContextID string, name string) error {
+	return s.fcall(ctx, "tv30_private_base_document_remove", appContextID, name)
+}
+
+// PrivateBaseDocumentsRemove removes the documents of the
 // Application Context ID.
 func (s *Store) PrivateBaseDocumentsRemove(ctx context.Context, appContextID string) error {
 	return s.fcall(ctx, "tv30_private_base_documents_remove", appContextID)
